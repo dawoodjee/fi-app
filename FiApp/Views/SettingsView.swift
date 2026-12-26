@@ -1,0 +1,530 @@
+import ReceiptCore
+import SwiftUI
+
+#if canImport(UIKit)
+import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
+
+/// Account, Multi-Site Switcher, QR Team Onboarding, and Role-Gated Admin/Technical Settings.
+struct SettingsView: View {
+    @Bindable var store: ReceiptStore
+    var isStandaloneWindow: Bool = false
+    var showLeadingLogo: Bool = false
+
+    @State private var showAddAccountForm = false
+    @State private var showQRScanner = false
+    @State private var showInviteSheet = false
+    @State private var showSelfLinkSheet = false
+
+    @State private var siteURLInput = "https://fi.bantoo.app"
+    @State private var username = ""
+    @State private var password = ""
+    @State private var isAuthenticating = false
+    @State private var isPulling = false
+    @State private var authMessage: String?
+
+    // Admin workspace config state
+    @State private var adminCompanyName = ""
+    @State private var adminCurrency = "ZMW"
+    @State private var adminTeamVisibility = "own_only"
+    @State private var adminAIMode = "shared_mcp"
+    @State private var adminAIProvider = "gemini"
+    @State private var adminAIModel = "gemini-2.5-flash"
+    @State private var adminAIKey = ""
+    @State private var isSavingConfig = false
+    @State private var configMessage: String?
+
+    @State private var mcpStatusMessage: String?
+    @State private var copiedMCPConfig = false
+
+    private static let mcpBinaryPath = "/Users/quan/Swift/MCP/fi-mcp"
+
+    var body: some View {
+        Group {
+            #if os(macOS)
+            if isStandaloneWindow {
+                accountForm
+            } else {
+                ScrollView {
+                    accountForm
+                        .frame(maxWidth: 680)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                }
+            }
+            #else
+            accountForm
+            #endif
+        }
+        .navigationTitle("Account")
+        .toolbar {
+            if showLeadingLogo {
+                #if os(macOS)
+                ToolbarItem(placement: .navigation) {
+                    FiLogoBadge(size: 26)
+                }
+                #else
+                ToolbarItem(placement: .topBarLeading) {
+                    FiLogoBadge(size: 28)
+                }
+                #endif
+            }
+        }
+        .sheet(isPresented: $showQRScanner) {
+            QRLinkScannerSheet(fallbackSiteURL: siteURLInput) { payload in
+                try await store.signInWithQR(payload, fallbackSiteURL: siteURLInput)
+                authMessage = "Connected to \(store.activeCompanyName)."
+                loadAdminFields()
+            }
+            #if os(macOS)
+            .frame(minWidth: 420, minHeight: 380)
+            #endif
+        }
+        .sheet(isPresented: $showInviteSheet) {
+            TeamInviteQRSheet(store: store, selfLinkOnly: false)
+                #if os(macOS)
+                .frame(minWidth: 440, minHeight: 460)
+                #endif
+        }
+        .sheet(isPresented: $showSelfLinkSheet) {
+            TeamInviteQRSheet(store: store, selfLinkOnly: true)
+                #if os(macOS)
+                .frame(minWidth: 400, minHeight: 420)
+                #endif
+        }
+        .onAppear {
+            loadAdminFields()
+        }
+        .onChange(of: store.activeAccountID) { _, _ in
+            loadAdminFields()
+        }
+    }
+
+    private var accountForm: some View {
+        Form {
+            if store.needsCompanySetup {
+                FirstAdminCompanySetupCard(store: store)
+            }
+
+            accountsSection
+            scanDefaultsSection
+
+            // Admin & Technical settings strictly visible to System Manager
+            if store.isSystemManager {
+                teamAndAISection
+                technicalToggleSection
+                if store.showTechnicalDetails {
+                    technicalDetailsSection
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    // MARK: - Accounts & Multi-Site Switcher
+
+    @ViewBuilder
+    private var accountsSection: some View {
+        Section {
+            if store.savedSessions.isEmpty {
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(spacing: 12) {
+                        FiLogoBadge(size: 40)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Connect your team")
+                                .font(.headline)
+                            Text("Scan an invite QR code or sign in with email.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    Button {
+                        showQRScanner = true
+                    } label: {
+                        Label("Scan QR to Sign In", systemImage: "qrcode.viewfinder")
+                            .fontWeight(.semibold)
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.primary)
+                }
+                .padding(.vertical, 4)
+
+                signInFields
+            } else {
+                ForEach(store.savedSessions) { account in
+                    let isActive = account.accountID == store.activeAccountID
+                    Button {
+                        store.switchAccount(to: account.accountID)
+                    } label: {
+                        HStack(spacing: 12) {
+                            FiLogoBadge(size: 36)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(account.displayCompanyName)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(.primary)
+                                Text("\(account.fullName) · \(account.roleLabel)")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            if isActive {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .foregroundStyle(.green)
+                            }
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .swipeActions(edge: .trailing) {
+                        Button("Remove", role: .destructive) {
+                            store.removeAccount(accountID: account.accountID)
+                        }
+                    }
+                }
+
+                // Quick actions for active account
+                if store.isSystemManager {
+                    Button {
+                        showInviteSheet = true
+                    } label: {
+                        Label("Invite Team Member (QR)", systemImage: "person.badge.plus")
+                    }
+                } else {
+                    Button {
+                        showSelfLinkSheet = true
+                    } label: {
+                        Label("Link Another Device (QR)", systemImage: "qrcode")
+                    }
+                }
+
+                HStack {
+                    Button {
+                        isPulling = true
+                        Task {
+                            await store.refreshProfile()
+                            try? await store.pullFromFrappe()
+                            isPulling = false
+                            authMessage = "Updated."
+                        }
+                    } label: {
+                        Label(isPulling ? "Refreshing…" : "Refresh", systemImage: "arrow.triangle.2.circlepath")
+                    }
+                    .disabled(isPulling)
+
+                    Spacer()
+
+                    Button("Sign Out", role: .destructive) {
+                        store.signOut()
+                        authMessage = nil
+                    }
+                }
+
+                // Add another site / account
+                DisclosureGroup("Add another account", isExpanded: $showAddAccountForm) {
+                    Button {
+                        showQRScanner = true
+                    } label: {
+                        Label("Scan QR Code", systemImage: "qrcode.viewfinder")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .padding(.vertical, 4)
+
+                    signInFields
+                }
+            }
+
+            if let authMessage {
+                Text(authMessage)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        } header: {
+            Text("Account")
+        }
+    }
+
+    @ViewBuilder
+    private var signInFields: some View {
+        TextField("Email", text: $username, prompt: Text("you@company.com"))
+            #if os(iOS)
+            .textInputAutocapitalization(.never)
+            .keyboardType(.emailAddress)
+            #endif
+            .autocorrectionDisabled()
+
+        SecureField("Password", text: $password)
+            .onSubmit { performSignIn() }
+
+        TextField("Site address", text: $siteURLInput, prompt: Text("https://fi.bantoo.app"))
+            #if os(iOS)
+            .textInputAutocapitalization(.never)
+            .keyboardType(.URL)
+            #endif
+            .autocorrectionDisabled()
+            .font(.caption)
+            .foregroundStyle(.secondary)
+
+        Button {
+            performSignIn()
+        } label: {
+            HStack {
+                Spacer()
+                if isAuthenticating { ProgressView().controlSize(.small) }
+                Text("Sign In")
+                    .fontWeight(.semibold)
+                Spacer()
+            }
+        }
+        .disabled(isAuthenticating || username.trimmingCharacters(in: .whitespaces).isEmpty || password.isEmpty)
+    }
+
+    // MARK: - Scan Defaults
+
+    private var scanDefaultsSection: some View {
+        Section {
+            Picker(selection: $store.lastUsedScope) {
+                Label("Business", systemImage: "briefcase").tag(ExpenseScope.business)
+                Label("Personal", systemImage: "person").tag(ExpenseScope.personal)
+            } label: {
+                Label("Default scope", systemImage: "tag")
+            }
+
+            HStack {
+                Label("After scanning", systemImage: "rectangle.stack")
+                Spacer()
+                Picker("After scanning", selection: $store.postScanMode) {
+                    Text("Preview").tag(PostScanBehavior.preview)
+                    Text("Batch").tag(PostScanBehavior.continuous)
+                }
+                .pickerStyle(.segmented)
+                .frame(maxWidth: 180)
+            }
+        } header: {
+            Text("Scanning")
+        } footer: {
+            Text("Preview shows each receipt after a good scan. Unclear shots prompt a retake automatically.")
+        }
+    }
+
+    // MARK: - Admin Team & AI Routing (System Manager only)
+
+    private var teamAndAISection: some View {
+        Section {
+            LabeledContent("Company") {
+                TextField("Company name", text: $adminCompanyName)
+                    .multilineTextAlignment(.trailing)
+            }
+
+            Picker("Currency", selection: $adminCurrency) {
+                Text("ZMW").tag("ZMW")
+                Text("USD").tag("USD")
+                Text("ZAR").tag("ZAR")
+                Text("GBP").tag("GBP")
+                Text("EUR").tag("EUR")
+            }
+
+            Picker("Team receipts", selection: $adminTeamVisibility) {
+                Text("Members see own").tag("own_only")
+                Text("Everyone sees all").tag("everyone")
+            }
+
+            Picker("AI extraction", selection: $adminAIMode) {
+                Text("Shared MCP (1 admin)").tag("shared_mcp")
+                Text("Server AI API").tag("server_api")
+            }
+
+            if adminAIMode == "server_api" {
+                Picker("Provider", selection: $adminAIProvider) {
+                    Text("Gemini").tag("gemini")
+                    Text("OpenAI").tag("openai")
+                    Text("Anthropic").tag("anthropic")
+                }
+                TextField("Model", text: $adminAIModel)
+                    .font(.caption.monospaced())
+                SecureField(
+                    store.frappeSession?.hasServerAIKey == true ? "API Key (saved — enter to replace)" : "API Key",
+                    text: $adminAIKey
+                )
+            }
+
+            Button {
+                saveAdminConfig()
+            } label: {
+                HStack {
+                    Spacer()
+                    if isSavingConfig { ProgressView().controlSize(.small) }
+                    Text("Save Team Settings")
+                        .fontWeight(.semibold)
+                    Spacer()
+                }
+            }
+            .disabled(isSavingConfig || adminCompanyName.trimmingCharacters(in: .whitespaces).isEmpty)
+
+            if let configMessage {
+                Text(configMessage)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        } header: {
+            Text("Team & AI")
+        } footer: {
+            Text("Visible to Admins only.")
+        }
+    }
+
+    // MARK: - Technical Details Toggle (System Manager only)
+
+    private var technicalToggleSection: some View {
+        Section {
+            Toggle(isOn: $store.showTechnicalDetails) {
+                Label("Show technical details", systemImage: "wrench.and.screwdriver")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var technicalDetailsSection: some View {
+        Section("Server & MCP") {
+            if let session = store.frappeSession {
+                LabeledContent("Server URL") {
+                    Text(session.siteURL)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                }
+                LabeledContent("Roles") {
+                    Text(session.isSystemManager ? "System Manager" : session.roleLabel)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            #if os(macOS)
+            Button {
+                do {
+                    let url = try store.writeDesktopMCPConfig()
+                    mcpStatusMessage = "Saved MCP config to \(url.path)"
+                } catch {
+                    mcpStatusMessage = error.localizedDescription
+                }
+            } label: {
+                Label("Save Local MCP Credentials", systemImage: "key.fill")
+            }
+            #endif
+
+            Button {
+                copyToClipboard(mcpClientJSONSnippet)
+                copiedMCPConfig = true
+                mcpStatusMessage = "Copied MCP snippet."
+            } label: {
+                Label(copiedMCPConfig ? "Copied MCP JSON" : "Copy MCP Config", systemImage: copiedMCPConfig ? "checkmark" : "doc.on.doc")
+            }
+
+            if let mcpStatusMessage {
+                Text(mcpStatusMessage)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+
+        Section("Image Compression") {
+            ForEach(CompressionPreset.allCases) { preset in
+                Button {
+                    store.applyPreset(preset)
+                } label: {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(preset.title).font(.subheadline).foregroundStyle(.primary)
+                            Text(preset.subtitle).font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if store.compressionPreset == preset {
+                            Image(systemName: "checkmark.circle.fill").foregroundStyle(.primary)
+                        }
+                    }
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    // MARK: - Helpers
+
+    private var mcpClientJSONSnippet: String {
+        """
+        {
+          "mcpServers": {
+            "fi-receipts": {
+              "command": "\(Self.mcpBinaryPath)"
+            }
+          }
+        }
+        """
+    }
+
+    private func loadAdminFields() {
+        guard let s = store.frappeSession else { return }
+        siteURLInput = s.siteURL
+        adminCompanyName = s.displayCompanyName
+        adminCurrency = s.defaultCurrency
+        adminTeamVisibility = s.teamVisibility
+        adminAIMode = s.aiMode
+        adminAIProvider = s.aiProvider
+        adminAIModel = s.aiModel
+    }
+
+    private func performSignIn() {
+        isAuthenticating = true
+        authMessage = nil
+        Task {
+            do {
+                try await store.signIn(siteURL: siteURLInput, username: username, password: password)
+                password = ""
+                showAddAccountForm = false
+                authMessage = "Signed in to \(store.activeCompanyName)."
+                loadAdminFields()
+            } catch {
+                authMessage = error.localizedDescription
+            }
+            isAuthenticating = false
+        }
+    }
+
+    private func saveAdminConfig() {
+        guard let s = store.frappeSession else { return }
+        isSavingConfig = true
+        configMessage = nil
+        Task {
+            do {
+                try await store.saveCompanySetup(
+                    companyName: adminCompanyName,
+                    defaultCurrency: adminCurrency,
+                    defaultScope: s.defaultScope,
+                    teamVisibility: adminTeamVisibility,
+                    aiMode: adminAIMode,
+                    aiProvider: adminAIProvider,
+                    aiModel: adminAIModel,
+                    aiAPIKey: adminAIKey.isEmpty ? nil : adminAIKey
+                )
+                adminAIKey = ""
+                configMessage = "Saved."
+            } catch {
+                configMessage = error.localizedDescription
+            }
+            isSavingConfig = false
+        }
+    }
+
+    private func copyToClipboard(_ text: String) {
+        #if canImport(UIKit)
+        UIPasteboard.general.string = text
+        #elseif canImport(AppKit)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        #endif
+    }
+}

@@ -1,0 +1,636 @@
+import Foundation
+import Observation
+import ReceiptCore
+
+#if canImport(UIKit)
+import UIKit
+public typealias PlatformImage = UIImage
+#elseif canImport(AppKit)
+import AppKit
+public typealias PlatformImage = NSImage
+#endif
+
+/// Result returned from the zero-prompt quick capture pipeline.
+public struct QuickCaptureResult: Sendable {
+    public let record: ReceiptRecord
+    public let qualityScore: Double
+    public let isGoodQuality: Bool
+    public let mathVerified: Bool
+}
+
+/// Central observable state for Fi supporting:
+/// - Multi-account & multi-site switching with isolated per-account disk caches
+/// - Zero sample/demo clutter (purges legacy `SampleData.sampleIDs` automatically)
+/// - Frappe role awareness (`System Manager`, `Accounts Manager`, `Member`) & company setup
+/// - Coordinate-sorted on-device OCR + quality-gated post-scan flow (`Preview` ↔ `Batch`)
+@Observable
+@MainActor
+public final class ReceiptStore {
+    private static let accountsDefaultsKey = "fi.frappe.accounts.v2"
+    private static let activeAccountDefaultsKey = "fi.frappe.activeAccount.v2"
+    private static let legacySessionDefaultsKey = "fi.frappe.session.v1"
+    private static let presetDefaultsKey = "fi.compression.preset.v1"
+    private static let postScanModeDefaultsKey = "fi.capture.postScanMode.v1"
+    private static let lastScopeDefaultsKey = "fi.capture.lastScope.v1"
+    private static let showTechnicalDefaultsKey = "fi.ui.showTechnical.v1"
+
+    public var receipts: [ReceiptRecord] = []
+    public var imageStore: [UUID: Data] = [:]
+    public var compressionPreset: CompressionPreset = .balanced
+    public var compressionConfig: CompressionConfig = .balanced
+    public var frappeConfig: FrappeServerConfig = FrappeServerConfig()
+
+    public var savedSessions: [FrappeSession] = []
+    public var activeAccountID: String?
+    public var lastSyncError: String?
+    public var isProcessingQuickCapture: Bool = false
+    public var isSyncingBatch: Bool = false
+    public var lastScanQualityScore: Double? = nil
+
+    public var postScanMode: PostScanBehavior {
+        didSet { UserDefaults.standard.set(postScanMode.rawValue, forKey: Self.postScanModeDefaultsKey) }
+    }
+    public var lastUsedScope: ExpenseScope {
+        didSet { UserDefaults.standard.set(lastUsedScope.rawValue, forKey: Self.lastScopeDefaultsKey) }
+    }
+    public var showTechnicalDetails: Bool {
+        didSet { UserDefaults.standard.set(showTechnicalDetails, forKey: Self.showTechnicalDefaultsKey) }
+    }
+
+    public var selectedScopeFilter: ExpenseScope? = nil
+    public var searchQuery: String = ""
+
+    public init(receipts: [ReceiptRecord]? = nil) {
+        if let rawPost = UserDefaults.standard.string(forKey: Self.postScanModeDefaultsKey),
+           let parsedPost = PostScanBehavior(rawValue: rawPost) {
+            self.postScanMode = parsedPost
+        } else {
+            self.postScanMode = .preview
+        }
+
+        if let rawScope = UserDefaults.standard.string(forKey: Self.lastScopeDefaultsKey),
+           let parsedScope = ExpenseScope(rawValue: rawScope) {
+            self.lastUsedScope = parsedScope
+        } else {
+            self.lastUsedScope = .business
+        }
+
+        self.showTechnicalDetails = UserDefaults.standard.bool(forKey: Self.showTechnicalDefaultsKey)
+
+        if let rawPreset = UserDefaults.standard.string(forKey: Self.presetDefaultsKey),
+           let preset = CompressionPreset(rawValue: rawPreset) {
+            self.compressionPreset = preset
+            self.compressionConfig = preset.config
+        }
+
+        // Load multi-account sessions (migrating legacy single session automatically).
+        if let data = UserDefaults.standard.data(forKey: Self.accountsDefaultsKey),
+           let decoded = try? JSONDecoder().decode([FrappeSession].self, from: data) {
+            self.savedSessions = decoded
+            self.activeAccountID = UserDefaults.standard.string(forKey: Self.activeAccountDefaultsKey)
+                ?? decoded.first?.accountID
+        } else if let legacyData = UserDefaults.standard.data(forKey: Self.legacySessionDefaultsKey),
+                  let legacy = try? JSONDecoder().decode(FrappeSession.self, from: legacyData) {
+            self.savedSessions = [legacy]
+            self.activeAccountID = legacy.accountID
+            persistAccounts()
+        }
+
+        if let active = frappeSession {
+            self.frappeConfig.baseURLString = active.siteURL
+        }
+
+        if let receipts {
+            self.receipts = receipts.filter { !SampleData.isSample($0.id) }
+        } else {
+            self.receipts = Self.loadReceiptsForAccount(accountID: self.activeAccountID)
+        }
+        self.imageStore = Self.loadImagesFromDisk(for: self.receipts)
+
+        if self.isSignedIn {
+            Task { [weak self] in
+                guard let self else { return }
+                await self.refreshProfile()
+                try? await self.pullFromFrappe()
+            }
+        }
+    }
+
+    // MARK: - Computed Properties
+
+    public var frappeSession: FrappeSession? {
+        guard let activeAccountID else { return savedSessions.first }
+        return savedSessions.first(where: { $0.accountID == activeAccountID }) ?? savedSessions.first
+    }
+
+    public var isSignedIn: Bool {
+        frappeSession != nil
+    }
+
+    public var isSystemManager: Bool {
+        frappeSession?.isSystemManager ?? false
+    }
+
+    public var isAdmin: Bool {
+        frappeSession?.isAdmin ?? false
+    }
+
+    public var activeCompanyName: String {
+        frappeSession?.displayCompanyName ?? "Personal"
+    }
+
+    public var defaultCurrency: String {
+        frappeSession?.defaultCurrency ?? "ZMW"
+    }
+
+    public var needsCompanySetup: Bool {
+        guard let s = frappeSession else { return false }
+        return s.isSystemManager && !s.setupCompleted
+    }
+
+    public var pendingSyncCount: Int {
+        receipts.filter { !$0.frappeSync.isSynced }.count
+    }
+
+    public var filteredReceipts: [ReceiptRecord] {
+        ReceiptAnalytics.filter(
+            receipts,
+            scope: selectedScopeFilter,
+            query: searchQuery
+        )
+    }
+
+    public var summary: ReceiptSummary {
+        ReceiptAnalytics.summarize(receipts)
+    }
+
+    public func applyPreset(_ preset: CompressionPreset) {
+        compressionPreset = preset
+        compressionConfig = preset.config
+        UserDefaults.standard.set(preset.rawValue, forKey: Self.presetDefaultsKey)
+    }
+
+    // MARK: - Receipt CRUD & Zero-Prompt Capture
+
+    public func addReceipt(_ receipt: ReceiptRecord, imageData: Data?) {
+        lastUsedScope = receipt.scope
+        receipts.insert(receipt, at: 0)
+        if let imageData {
+            imageStore[receipt.id] = imageData
+            Self.saveImageToDisk(id: receipt.id, data: imageData)
+        }
+        persistReceipts()
+        if isSignedIn {
+            let id = receipt.id
+            Task {
+                try? await syncReceipt(id: id)
+            }
+        }
+    }
+
+    /// Zero-prompt capture pipeline: downsampled decode, edge-crop, adaptive compression,
+    /// coordinate-sorted OCR + math validation + quality scoring, local save, and background upload.
+    @discardableResult
+    public func ingestQuickCapture(
+        rawData: Data,
+        scope: ExpenseScope? = nil,
+        documentType: DocumentType = .receipt,
+        note: String = ""
+    ) async -> QuickCaptureResult? {
+        isProcessingQuickCapture = true
+        defer { isProcessingQuickCapture = false }
+
+        let targetConfig = compressionConfig
+        let targetScope = scope ?? lastUsedScope
+        let fallbackCur = defaultCurrency
+
+        let outcome = await Task.detached(priority: .userInitiated) { () -> (PreparedReceiptImage, QuickParsedReceipt)? in
+            guard let prepared = ImagePrepPipeline.prepare(
+                rawData: rawData,
+                config: targetConfig,
+                autoDetectDocumentCrop: true
+            ) else { return nil }
+            let boxes = await ImagePrepPipeline.recognizeTextBoxes(in: prepared.data)
+            let parsed = ReceiptQuickParser.parse(boxes: boxes, fallbackCurrency: fallbackCur)
+            return (prepared, parsed)
+        }.value
+
+        guard let (prepared, parsed) = outcome else { return nil }
+        lastScanQualityScore = parsed.qualityScore
+
+        let id = UUID()
+        let filename = "\(documentType.rawValue)_\(String(id.uuidString.prefix(8)).lowercased()).\(prepared.format.fileExtension)"
+        let asset = ReceiptAsset(
+            filename: filename,
+            mimeType: prepared.format.mimeType,
+            originalBytes: prepared.originalBytes,
+            compressedBytes: prepared.compressedBytes,
+            width: prepared.width,
+            height: prepared.height,
+            filter: prepared.filter,
+            sha256: prepared.sha256
+        )
+
+        var record = ReceiptRecord(
+            id: id,
+            documentType: documentType,
+            scope: targetScope,
+            status: .readyForAI,
+            merchant: "",
+            transactionDate: Date(),
+            currency: fallbackCur,
+            category: "Uncategorized",
+            notes: note.trimmingCharacters(in: .whitespacesAndNewlines),
+            owner: frappeSession?.user,
+            ownerFullName: frappeSession?.fullName,
+            asset: asset,
+            createdAt: Date()
+        )
+        ReceiptQuickParser.apply(parsed, to: &record)
+        addReceipt(record, imageData: prepared.data)
+
+        return QuickCaptureResult(
+            record: record,
+            qualityScore: parsed.qualityScore,
+            isGoodQuality: parsed.isGoodQuality,
+            mathVerified: parsed.mathVerified
+        )
+    }
+
+    public func updateReceipt(_ receipt: ReceiptRecord) {
+        guard let index = receipts.firstIndex(where: { $0.id == receipt.id }) else { return }
+        receipts[index] = receipt
+        persistReceipts()
+    }
+
+    public func deleteReceipts(at offsets: IndexSet) {
+        let targets = offsets.compactMap { filteredReceipts.indices.contains($0) ? filteredReceipts[$0].id : nil }
+        for id in targets {
+            deleteReceipt(id: id)
+        }
+    }
+
+    public func deleteReceipt(id: UUID) {
+        let remoteToDelete: String? = receipts.first(where: { $0.id == id })?.frappeSync.remoteName
+        receipts.removeAll { $0.id == id }
+        imageStore.removeValue(forKey: id)
+        Self.removeImageFromDisk(id: id)
+        persistReceipts()
+
+        if let remoteToDelete, !remoteToDelete.isEmpty, let session = frappeSession {
+            Task {
+                try? await FrappeClient(session: session, deviceName: Self.deviceLabel)
+                    .deleteRemoteReceipt(remoteName: remoteToDelete)
+            }
+        }
+    }
+
+    public func toggleScope(for id: UUID) {
+        guard let index = receipts.firstIndex(where: { $0.id == id }) else { return }
+        receipts[index].scope = receipts[index].scope == .business ? .personal : .business
+        persistReceipts()
+        if isSignedIn {
+            Task { try? await syncReceipt(id: id) }
+        }
+    }
+
+    // MARK: - Multi-Account & Team Auth
+
+    public func signIn(siteURL: String, username: String, password: String) async throws {
+        lastSyncError = nil
+        let session = try await FrappeClient.login(
+            siteURL: siteURL,
+            username: username,
+            password: password,
+            deviceName: Self.deviceLabel
+        )
+        await activateNewSession(session)
+    }
+
+    public func signInWithQR(_ payload: String, fallbackSiteURL: String = "https://fi.bantoo.app") async throws {
+        lastSyncError = nil
+        let session = try await FrappeClient.redeemQRPayload(payload, fallbackSiteURL: fallbackSiteURL)
+        await activateNewSession(session)
+    }
+
+    private func activateNewSession(_ session: FrappeSession) async {
+        let wasSignedOut = !isSignedIn
+        let unsyncedLocal = wasSignedOut ? receipts.filter { !$0.frappeSync.isSynced } : []
+
+        if let existingIdx = savedSessions.firstIndex(where: { $0.accountID == session.accountID }) {
+            savedSessions[existingIdx] = session
+        } else {
+            savedSessions.append(session)
+        }
+        activeAccountID = session.accountID
+        frappeConfig.baseURLString = session.siteURL
+        if !session.isSystemManager {
+            showTechnicalDetails = false
+        }
+        persistAccounts()
+
+        #if os(macOS)
+        if session.isSystemManager {
+            try? writeDesktopMCPConfig(session: session)
+        }
+        #endif
+
+        var loaded = Self.loadReceiptsForAccount(accountID: session.accountID)
+        for localRec in unsyncedLocal where !loaded.contains(where: { $0.id == localRec.id }) {
+            loaded.insert(localRec, at: 0)
+        }
+        receipts = loaded
+        imageStore = Self.loadImagesFromDisk(for: receipts)
+        persistReceipts()
+
+        if UserDefaults.standard.string(forKey: Self.lastScopeDefaultsKey) == nil {
+            lastUsedScope = session.defaultScope
+        }
+
+        if !unsyncedLocal.isEmpty {
+            await syncAllPending()
+        }
+        try? await pullFromFrappe()
+    }
+
+    public func switchAccount(to accountID: String) {
+        guard let target = savedSessions.first(where: { $0.accountID == accountID }) else { return }
+        activeAccountID = target.accountID
+        frappeConfig.baseURLString = target.siteURL
+        lastSyncError = nil
+        if !target.isSystemManager {
+            showTechnicalDetails = false
+        }
+        persistAccounts()
+
+        receipts = Self.loadReceiptsForAccount(accountID: target.accountID)
+        imageStore = Self.loadImagesFromDisk(for: receipts)
+
+        Task {
+            await refreshProfile()
+            try? await pullFromFrappe()
+        }
+    }
+
+    public func removeAccount(accountID: String) {
+        savedSessions.removeAll { $0.accountID == accountID }
+        if activeAccountID == accountID {
+            activeAccountID = savedSessions.first?.accountID
+            receipts = Self.loadReceiptsForAccount(accountID: activeAccountID)
+            imageStore = Self.loadImagesFromDisk(for: receipts)
+        }
+        lastSyncError = nil
+        persistAccounts()
+    }
+
+    public func signOut() {
+        guard let id = activeAccountID ?? savedSessions.first?.accountID else { return }
+        removeAccount(accountID: id)
+    }
+
+    public func refreshProfile() async {
+        guard let current = frappeSession else { return }
+        let client = FrappeClient(session: current, deviceName: Self.deviceLabel)
+        if let updated = try? await client.fetchProfile() {
+            upsertSession(updated)
+        }
+    }
+
+    public func saveCompanySetup(
+        companyName: String,
+        defaultCurrency: String,
+        defaultScope: ExpenseScope,
+        teamVisibility: String,
+        aiMode: String,
+        aiProvider: String = "gemini",
+        aiModel: String = "gemini-2.5-flash",
+        aiAPIKey: String? = nil
+    ) async throws {
+        guard let current = frappeSession else { return }
+        let client = FrappeClient(session: current, deviceName: Self.deviceLabel)
+        let updated = try await client.updateSiteConfig(
+            companyName: companyName,
+            defaultCurrency: defaultCurrency,
+            defaultScope: defaultScope,
+            teamVisibility: teamVisibility,
+            aiMode: aiMode,
+            aiProvider: aiProvider,
+            aiModel: aiModel,
+            aiAPIKey: aiAPIKey
+        )
+        upsertSession(updated)
+        lastUsedScope = updated.defaultScope
+    }
+
+    public func generateTeamInvite(email: String, fullName: String, role: String) async throws -> TeamInviteLink {
+        guard let current = frappeSession else {
+            throw FrappeClientError.httpError(statusCode: 401, message: "Sign in first.")
+        }
+        return try await FrappeClient(session: current, deviceName: Self.deviceLabel)
+            .createTeamInvite(email: email, fullName: fullName, role: role)
+    }
+
+    public func generateSelfDeviceLink() async throws -> TeamInviteLink {
+        guard let current = frappeSession else {
+            throw FrappeClientError.httpError(statusCode: 401, message: "Sign in first.")
+        }
+        return try await FrappeClient(session: current, deviceName: Self.deviceLabel)
+            .createSelfDeviceLink()
+    }
+
+    private func upsertSession(_ updated: FrappeSession) {
+        if let idx = savedSessions.firstIndex(where: { $0.accountID == updated.accountID }) {
+            savedSessions[idx] = updated
+        } else {
+            savedSessions.append(updated)
+        }
+        persistAccounts()
+    }
+
+    // MARK: - Sync
+
+    public func syncReceipt(id: UUID) async throws {
+        guard let index = receipts.firstIndex(where: { $0.id == id }) else { return }
+        lastSyncError = nil
+        guard let session = frappeSession else { return }
+
+        let client = FrappeClient(session: session, deviceName: Self.deviceLabel)
+        do {
+            let remote = try await client.uploadReceipt(receipts[index], imageData: imageStore[id])
+            receipts[index].frappeSync = remote.frappeSync
+            if remote.status == .extracted || remote.status == .synced {
+                var merged = remote
+                if merged.ocrText == nil { merged.ocrText = receipts[index].ocrText }
+                receipts[index] = merged
+            }
+            persistReceipts()
+        } catch {
+            lastSyncError = error.localizedDescription
+            throw error
+        }
+    }
+
+    public func syncAllPending() async {
+        guard isSignedIn, !isSyncingBatch else { return }
+        isSyncingBatch = true
+        defer { isSyncingBatch = false }
+
+        let targets = receipts.filter { !$0.frappeSync.isSynced }.map(\.id)
+        for id in targets {
+            try? await syncReceipt(id: id)
+        }
+    }
+
+    public func pullFromFrappe() async throws {
+        guard let session = frappeSession else { return }
+        let client = FrappeClient(session: session, deviceName: Self.deviceLabel)
+        let remoteList = try await client.listReceipts()
+        for remote in remoteList {
+            if let idx = receipts.firstIndex(where: { $0.id == remote.id }) {
+                var merged = remote
+                if merged.ocrText == nil { merged.ocrText = receipts[idx].ocrText }
+                receipts[idx] = merged
+            } else {
+                receipts.insert(remote, at: 0)
+            }
+        }
+        persistReceipts()
+    }
+
+    public func fetchRemoteImageIfNeeded(for receiptID: UUID) async {
+        guard imageStore[receiptID] == nil,
+              let session = frappeSession,
+              let receipt = receipts.first(where: { $0.id == receiptID }),
+              let remoteName = receipt.frappeSync.remoteName,
+              !remoteName.isEmpty else {
+            return
+        }
+        let client = FrappeClient(session: session, deviceName: Self.deviceLabel)
+        if let data = try? await client.fetchReceiptImageData(remoteName: remoteName), !data.isEmpty {
+            imageStore[receiptID] = data
+            Self.saveImageToDisk(id: receiptID, data: data)
+        }
+    }
+
+    public func imageData(for receipt: ReceiptRecord) -> Data? {
+        imageStore[receipt.id]
+    }
+
+    // MARK: - Desktop MCP Config Helper
+
+    #if os(macOS)
+    public static var desktopMCPConfigURL: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".config/fi/config.json")
+    }
+
+    @discardableResult
+    public func writeDesktopMCPConfig(session: FrappeSession? = nil) throws -> URL {
+        guard let target = session ?? frappeSession else {
+            throw FrappeClientError.httpError(statusCode: 401, message: "Sign in first.")
+        }
+        let url = Self.desktopMCPConfigURL
+        let dir = url.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let payload: [String: String] = [
+            "site_url": target.siteURL,
+            "user": target.user,
+            "full_name": target.fullName,
+            "api_key": target.apiKey,
+            "api_secret": target.apiSecret
+        ]
+        let data = try JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys])
+        try data.write(to: url, options: .atomic)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        return url
+    }
+    #endif
+
+    // MARK: - Local Disk Persistence (Per-Account)
+
+    private static var deviceLabel: String {
+        #if os(macOS)
+        return "Fi Mac"
+        #else
+        return "Fi iOS"
+        #endif
+    }
+
+    private static var storageDir: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        let dir = base.appendingPathComponent("Fi", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    private static var imagesDirURL: URL {
+        let dir = storageDir.appendingPathComponent("images", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    private static func receiptsFileURL(for accountID: String?) -> URL {
+        guard let accountID, !accountID.isEmpty else {
+            return storageDir.appendingPathComponent("receipts_local.json")
+        }
+        let safe = accountID
+            .lowercased()
+            .replacingOccurrences(of: "https://", with: "")
+            .replacingOccurrences(of: "http://", with: "")
+            .map { $0.isLetter || $0.isNumber ? $0 : "_" }
+        return storageDir.appendingPathComponent("receipts_\(String(safe)).json")
+    }
+
+    private func persistAccounts() {
+        if let data = try? JSONEncoder().encode(savedSessions) {
+            UserDefaults.standard.set(data, forKey: Self.accountsDefaultsKey)
+        }
+        if let activeAccountID {
+            UserDefaults.standard.set(activeAccountID, forKey: Self.activeAccountDefaultsKey)
+        } else {
+            UserDefaults.standard.removeObject(forKey: Self.activeAccountDefaultsKey)
+        }
+    }
+
+    private func persistReceipts() {
+        let clean = receipts.filter { !SampleData.isSample($0.id) }
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        if let data = try? encoder.encode(clean) {
+            try? data.write(to: Self.receiptsFileURL(for: activeAccountID), options: .atomic)
+        }
+    }
+
+    private static func loadReceiptsForAccount(accountID: String?) -> [ReceiptRecord] {
+        let targetURL = receiptsFileURL(for: accountID)
+        let legacyURL = storageDir.appendingPathComponent("receipts.json")
+        let candidateURL = FileManager.default.fileExists(atPath: targetURL.path) ? targetURL : legacyURL
+        guard let data = try? Data(contentsOf: candidateURL) else { return [] }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        guard let decoded = try? decoder.decode([ReceiptRecord].self, from: data) else { return [] }
+        return decoded.filter { !SampleData.isSample($0.id) }
+    }
+
+    private static func loadImagesFromDisk(for receipts: [ReceiptRecord]) -> [UUID: Data] {
+        var map: [UUID: Data] = [:]
+        for r in receipts {
+            let url = imagesDirURL.appendingPathComponent("\(r.id.uuidString).img")
+            if let data = try? Data(contentsOf: url) {
+                map[r.id] = data
+            }
+        }
+        return map
+    }
+
+    private static func saveImageToDisk(id: UUID, data: Data) {
+        let url = imagesDirURL.appendingPathComponent("\(id.uuidString).img")
+        try? data.write(to: url, options: .atomic)
+    }
+
+    private static func removeImageFromDisk(id: UUID) {
+        let url = imagesDirURL.appendingPathComponent("\(id.uuidString).img")
+        try? FileManager.default.removeItem(at: url)
+    }
+}

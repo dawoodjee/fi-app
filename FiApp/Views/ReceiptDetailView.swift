@@ -1,0 +1,460 @@
+import ReceiptCore
+import SwiftUI
+
+#if canImport(UIKit)
+import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
+
+struct ReceiptDetailView: View {
+    @Bindable var store: ReceiptStore
+    let receiptID: UUID
+
+    @State private var showJSONSheet = false
+    @State private var showEditSheet = false
+    @State private var showOCRText = false
+    @State private var showZoomViewer = false
+    @State private var isSyncing = false
+    @State private var isLoadingRemoteImage = false
+
+    private var receipt: ReceiptRecord? {
+        store.receipts.first(where: { $0.id == receiptID })
+    }
+
+    private var canSeeTechnical: Bool {
+        store.isSystemManager && store.showTechnicalDetails
+    }
+
+    var body: some View {
+        Group {
+            if let receipt {
+                ScrollView {
+                    VStack(spacing: 16) {
+                        headerCard(receipt)
+                        imagePreviewCard(receipt)
+                        fieldsCard(receipt)
+                        if !receipt.lineItems.isEmpty {
+                            lineItemsCard(receipt)
+                        }
+                        if canSeeTechnical {
+                            if let ocrText = receipt.ocrText, !ocrText.isEmpty {
+                                ocrTranscriptCard(ocrText)
+                            }
+                            technicalAssetCard(receipt)
+                        }
+                        actionButtonsCard(receipt)
+                    }
+                    .frame(maxWidth: 720)
+                    .frame(maxWidth: .infinity)
+                    .padding(16)
+                }
+                .navigationTitle(receipt.displayTitle)
+                #if os(iOS)
+                .navigationBarTitleDisplayMode(.inline)
+                #endif
+                .toolbar {
+                    ToolbarItemGroup(placement: .primaryAction) {
+                        Button {
+                            showEditSheet = true
+                        } label: {
+                            Label("Edit", systemImage: "pencil")
+                        }
+                        if canSeeTechnical {
+                            Button {
+                                showJSONSheet = true
+                            } label: {
+                                Label("JSON", systemImage: "curlybraces")
+                            }
+                        }
+                    }
+                }
+                .sheet(isPresented: $showJSONSheet) {
+                    MCPJSONSheet(receipt: receipt)
+                        #if os(macOS)
+                        .frame(minWidth: 520, minHeight: 520)
+                        #endif
+                }
+                .sheet(isPresented: $showEditSheet) {
+                    EditReceiptSheet(receipt: receipt) { updated in
+                        store.updateReceipt(updated)
+                        if store.isSignedIn {
+                            Task { try? await store.syncReceipt(id: updated.id) }
+                        }
+                    }
+                    #if os(macOS)
+                    .frame(minWidth: 460, minHeight: 500)
+                    #endif
+                }
+                #if os(iOS)
+                .fullScreenCover(isPresented: $showZoomViewer) {
+                    if let data = store.imageData(for: receipt),
+                       let img = ImagePrepPipeline.platformImage(from: data) {
+                        ZoomableImageViewer(image: img, title: receipt.displayTitle)
+                    }
+                }
+                #else
+                .sheet(isPresented: $showZoomViewer) {
+                    if let data = store.imageData(for: receipt),
+                       let img = ImagePrepPipeline.platformImage(from: data) {
+                        ZoomableImageViewer(image: img, title: receipt.displayTitle)
+                            .frame(minWidth: 760, minHeight: 640)
+                    }
+                }
+                #endif
+                .task(id: receipt.id) {
+                    if store.imageData(for: receipt) == nil && receipt.frappeSync.isSynced {
+                        isLoadingRemoteImage = true
+                        await store.fetchRemoteImageIfNeeded(for: receipt.id)
+                        isLoadingRemoteImage = false
+                    }
+                }
+            } else {
+                ContentUnavailableView("Receipt Removed", systemImage: "doc.questionmark")
+            }
+        }
+    }
+
+    private func headerCard(_ receipt: ReceiptRecord) -> some View {
+        HStack(alignment: .center) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    StatusBadge(status: receipt.status)
+                    ScopeChip(scope: receipt.scope)
+                }
+                Text(ReceiptFormat.mediumDate(receipt.transactionDate))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Spacer()
+
+            VStack(alignment: .trailing, spacing: 2) {
+                if let total = receipt.total {
+                    Text(ReceiptFormat.money(total, currency: receipt.currency))
+                        .font(.title2.weight(.semibold))
+                        .monospacedDigit()
+                } else {
+                    Label("Processing", systemImage: "clock")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.orange)
+                }
+                if let owner = receipt.ownerFullName, !owner.isEmpty {
+                    Label(owner, systemImage: "person")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .padding(16)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    private func imagePreviewCard(_ receipt: ReceiptRecord) -> some View {
+        ZStack(alignment: .bottomTrailing) {
+            if let data = store.imageData(for: receipt),
+               let img = ImagePrepPipeline.platformImage(from: data) {
+                platformSwiftUIImage(img)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(maxWidth: .infinity, maxHeight: 340)
+                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .contentShape(Rectangle())
+                    .onTapGesture { showZoomViewer = true }
+                    .gesture(
+                        MagnifyGesture().onChanged { val in
+                            if val.magnification > 1.08 { showZoomViewer = true }
+                        }
+                    )
+
+                Button {
+                    showZoomViewer = true
+                } label: {
+                    Label("Zoom", systemImage: "arrow.up.left.and.arrow.down.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(Color.black.opacity(0.6), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .padding(12)
+            } else if isLoadingRemoteImage {
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(Color.primary.opacity(0.04))
+                    .frame(height: 180)
+                    .overlay {
+                        ProgressView("Loading image…")
+                            .font(.caption)
+                    }
+            } else {
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(Color.primary.opacity(0.04))
+                    .frame(height: 140)
+                    .overlay {
+                        Label("Image not available offline", systemImage: "photo")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+            }
+        }
+    }
+
+    private func fieldsCard(_ receipt: ReceiptRecord) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            fieldRow(icon: "tag", label: "Category", value: receipt.category)
+            fieldRow(icon: "doc.text", label: "Type", value: receipt.documentType.displayName)
+            if !receipt.paymentMethod.isEmpty {
+                fieldRow(icon: "creditcard", label: "Payment", value: receipt.paymentMethod)
+            }
+            if let sub = receipt.subtotal {
+                fieldRow(icon: "sum", label: "Subtotal", value: ReceiptFormat.money(sub, currency: receipt.currency), mono: true)
+            }
+            if let tax = receipt.taxAmount {
+                fieldRow(icon: "percent", label: "Tax / VAT", value: ReceiptFormat.money(tax, currency: receipt.currency), mono: true)
+            }
+            if let total = receipt.total {
+                fieldRow(icon: "banknote", label: "Total", value: ReceiptFormat.money(total, currency: receipt.currency), mono: true, bold: true)
+            }
+            if !receipt.notes.isEmpty {
+                Divider().opacity(0.5)
+                Text(receipt.notes)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(16)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    private func fieldRow(icon: String, label: String, value: String, mono: Bool = false, bold: Bool = false) -> some View {
+        HStack {
+            Label(label, systemImage: icon)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+            Spacer()
+            Text(value)
+                .font(mono ? .subheadline.monospacedDigit() : .subheadline)
+                .fontWeight(bold ? .semibold : .regular)
+        }
+    }
+
+    private func lineItemsCard(_ receipt: ReceiptRecord) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label("Items", systemImage: "list.bullet")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .textCase(.uppercase)
+
+            ForEach(receipt.lineItems) { item in
+                HStack(alignment: .top) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(item.description)
+                            .font(.subheadline)
+                        Text("\(formatQty(item.quantity)) × \(ReceiptFormat.money(item.unitPrice, currency: receipt.currency))")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
+                    Spacer()
+                    Text(ReceiptFormat.money(item.amount, currency: receipt.currency))
+                        .font(.subheadline.weight(.medium))
+                        .monospacedDigit()
+                }
+            }
+        }
+        .padding(16)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    private func ocrTranscriptCard(_ text: String) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button {
+                showOCRText.toggle()
+            } label: {
+                HStack {
+                    Label("Raw OCR Text", systemImage: "text.viewfinder")
+                        .font(.caption.weight(.semibold))
+                    Spacer()
+                    Image(systemName: showOCRText ? "chevron.up" : "chevron.down")
+                        .font(.caption2)
+                }
+                .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+
+            if showOCRText {
+                Text(text)
+                    .font(.caption.monospaced())
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(10)
+                    .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            }
+        }
+        .padding(14)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    private func technicalAssetCard(_ receipt: ReceiptRecord) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Technical Details")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .textCase(.uppercase)
+            if let asset = receipt.asset {
+                fieldRow(icon: "internaldrive", label: "Compressed", value: "\(ReceiptFormat.bytes(asset.compressedBytes)) (-\(asset.savingsPercentage)%)", mono: true)
+                fieldRow(icon: "aspectratio", label: "Resolution", value: "\(asset.width)×\(asset.height)", mono: true)
+                fieldRow(icon: "number", label: "SHA-256", value: asset.sha256, mono: true)
+            }
+            if let remote = receipt.frappeSync.remoteName {
+                fieldRow(icon: "link", label: "Record", value: remote, mono: true)
+            }
+        }
+        .padding(14)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    private func actionButtonsCard(_ receipt: ReceiptRecord) -> some View {
+        HStack(spacing: 10) {
+            Button {
+                showEditSheet = true
+            } label: {
+                Label("Edit", systemImage: "pencil")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.bordered)
+
+            if store.isSignedIn && !receipt.frappeSync.isSynced {
+                Button {
+                    isSyncing = true
+                    Task {
+                        try? await store.syncReceipt(id: receipt.id)
+                        isSyncing = false
+                    }
+                } label: {
+                    Label(isSyncing ? "Uploading…" : "Upload", systemImage: "icloud.and.arrow.up")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.primary)
+                .disabled(isSyncing)
+            }
+        }
+    }
+
+    private func formatQty(_ qty: Double) -> String {
+        qty.truncatingRemainder(dividingBy: 1) == 0 ? "\(Int(qty))" : String(format: "%.2f", qty)
+    }
+}
+
+private struct EditReceiptSheet: View {
+    let receipt: ReceiptRecord
+    var onSave: (ReceiptRecord) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var merchant: String = ""
+    @State private var category: String = "Uncategorized"
+    @State private var scope: ExpenseScope = .business
+    @State private var currency: String = "ZMW"
+    @State private var totalString: String = ""
+    @State private var taxString: String = ""
+    @State private var notes: String = ""
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                TextField("Merchant", text: $merchant)
+                Picker("Category", selection: $category) {
+                    ForEach(ReceiptCategories.all, id: \.self) { Text($0).tag($0) }
+                }
+                Picker("Scope", selection: $scope) {
+                    ForEach(ExpenseScope.allCases) { Text($0.displayName).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                TextField("Currency (e.g. ZMW, USD)", text: $currency)
+                TextField("Total", text: $totalString)
+                    #if os(iOS)
+                    .keyboardType(.decimalPad)
+                    #endif
+                TextField("Tax / VAT", text: $taxString)
+                    #if os(iOS)
+                    .keyboardType(.decimalPad)
+                    #endif
+                TextField("Notes", text: $notes, axis: .vertical)
+            }
+            .formStyle(.grouped)
+            .navigationTitle("Edit")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") {
+                        var copy = receipt
+                        copy.merchant = merchant.trimmingCharacters(in: .whitespacesAndNewlines)
+                        copy.category = category
+                        copy.scope = scope
+                        let cur = currency.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+                        if !cur.isEmpty { copy.currency = cur }
+                        copy.total = Double(totalString.trimmingCharacters(in: .whitespaces))
+                        copy.taxAmount = Double(taxString.trimmingCharacters(in: .whitespaces))
+                        copy.notes = notes.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if copy.total != nil && copy.status == .readyForAI {
+                            copy.status = .extracted
+                        }
+                        onSave(copy)
+                        dismiss()
+                    }
+                    .fontWeight(.semibold)
+                }
+            }
+            .onAppear {
+                merchant = receipt.merchant
+                category = receipt.category
+                scope = receipt.scope
+                currency = receipt.currency
+                totalString = receipt.total.map { String(format: "%.2f", $0) } ?? ""
+                taxString = receipt.taxAmount.map { String(format: "%.2f", $0) } ?? ""
+                notes = receipt.notes
+            }
+        }
+    }
+}
+
+private struct MCPJSONSheet: View {
+    let receipt: ReceiptRecord
+    @Environment(\.dismiss) private var dismiss
+    @State private var copied = false
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                Text(receipt.mcpJSONString())
+                    .font(.caption.monospaced())
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding()
+            }
+            .navigationTitle("Receipt JSON")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(copied ? "Copied" : "Copy") {
+                        #if canImport(UIKit)
+                        UIPasteboard.general.string = receipt.mcpJSONString()
+                        #elseif canImport(AppKit)
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(receipt.mcpJSONString(), forType: .string)
+                        #endif
+                        copied = true
+                    }
+                }
+            }
+        }
+    }
+}

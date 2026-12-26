@@ -1,0 +1,324 @@
+import CoreImage
+import CoreImage.CIFilterBuiltins
+import CryptoKit
+import Foundation
+import ImageIO
+import ReceiptCore
+import UniformTypeIdentifiers
+#if canImport(Vision)
+import Vision
+#endif
+
+#if canImport(UIKit)
+import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
+
+/// Result returned after preparing a receipt image for low-storage sync & AI OCR.
+public struct PreparedReceiptImage: Sendable {
+    public let data: Data
+    public let originalBytes: Int
+    public let compressedBytes: Int
+    public let width: Int
+    public let height: Int
+    public let qualityUsed: Double
+    public let format: ImageExportFormat
+    public let filter: ImageFilterMode
+    public let sha256: String
+    public let didAutoCrop: Bool
+    public let processingMilliseconds: Int
+
+    public var bytesSaved: Int { max(0, originalBytes - compressedBytes) }
+    public var savingsPercent: Int {
+        guard originalBytes > 0 else { return 0 }
+        return Int(((Double(bytesSaved) / Double(originalBytes)) * 100).rounded())
+    }
+}
+
+/// Fast CoreImage + ImageIO + Vision pipeline that decodes downsampled, optionally auto-crops
+/// document edges, filters, compresses in <=3 steps, and runs offline on-device OCR.
+public enum ImagePrepPipeline {
+    private static let context = CIContext(options: [.useSoftwareRenderer: false])
+
+    public static func prepare(
+        rawData: Data,
+        config: CompressionConfig,
+        cropRect: CGRect? = nil,
+        autoDetectDocumentCrop: Bool = false
+    ) -> PreparedReceiptImage? {
+        let start = CFAbsoluteTimeGetCurrent()
+
+        // 1. Hardware-subsampled, EXIF-oriented decode (avoids decoding full 12–48 MP camera buffers).
+        let decodeMax = autoDetectDocumentCrop ? max(2200, config.maxDimension) : config.maxDimension
+        guard let decoded = loadDownsampledCIImage(from: rawData, maxPixelSize: decodeMax) ?? CIImage(data: rawData) else {
+            return nil
+        }
+
+        return prepare(
+            ciImage: decoded,
+            originalBytes: rawData.count,
+            config: config,
+            cropRect: cropRect,
+            autoDetectDocumentCrop: autoDetectDocumentCrop,
+            startTime: start
+        )
+    }
+
+    public static func prepare(
+        ciImage input: CIImage,
+        originalBytes: Int,
+        config: CompressionConfig,
+        cropRect: CGRect? = nil,
+        autoDetectDocumentCrop: Bool = false,
+        startTime: CFAbsoluteTime = CFAbsoluteTimeGetCurrent()
+    ) -> PreparedReceiptImage? {
+        var image = input
+        var didAutoCrop = false
+
+        // 2. Explicit normalized crop (origin bottom-left) OR Vision document edge detection.
+        if let cropRect, !cropRect.isEmpty {
+            let extent = image.extent
+            let clamped = CGRect(
+                x: extent.origin.x + extent.width * max(0, min(1, cropRect.origin.x)),
+                y: extent.origin.y + extent.height * max(0, min(1, cropRect.origin.y)),
+                width: extent.width * max(0.05, min(1, cropRect.width)),
+                height: extent.height * max(0.05, min(1, cropRect.height))
+            ).intersection(extent)
+            if !clamped.isEmpty {
+                image = image.cropped(to: clamped)
+                didAutoCrop = true
+            }
+        } else if autoDetectDocumentCrop, let cropped = detectAndCropDocument(in: image) {
+            image = cropped
+            didAutoCrop = true
+        }
+
+        // 3. Enhancement filter tuned for crisp receipt legibility & smaller file sizes.
+        image = applyFilter(config.filter, to: image)
+
+        // 4. Downscale longest edge to config.maxDimension without upscaling.
+        let srcWidth = Int(image.extent.width.rounded())
+        let srcHeight = Int(image.extent.height.rounded())
+        let target = scaledDimensions(width: srcWidth, height: srcHeight, maxDimension: config.maxDimension)
+        if target.width < srcWidth || target.height < srcHeight {
+            let scaleX = CGFloat(target.width) / max(1, image.extent.width)
+            let scaleY = CGFloat(target.height) / max(1, image.extent.height)
+            image = image.transformed(by: CGAffineTransform(scaleX: scaleX, y: scaleY))
+        }
+
+        // Normalize origin to (0, 0).
+        image = image.transformed(by: CGAffineTransform(translationX: -image.extent.origin.x, y: -image.extent.origin.y))
+
+        guard let cgImage = context.createCGImage(image, from: image.extent) else {
+            return nil
+        }
+
+        // 5. Fast 2-step adaptive encoding toward config.targetMaxBytes (<=3 encodes total).
+        var quality = config.quality
+        var encoded = encode(cgImage: cgImage, format: config.format, quality: quality)
+
+        if config.adaptiveStepDown, let first = encoded, first.count > config.targetMaxBytes, quality > 0.45 {
+            let ratio = Double(config.targetMaxBytes) / Double(first.count)
+            let estimated = max(0.45, min(quality - 0.06, quality * sqrt(ratio) * 0.94))
+            quality = estimated
+            encoded = encode(cgImage: cgImage, format: config.format, quality: quality)
+
+            if let second = encoded, second.count > config.targetMaxBytes, quality > 0.45 {
+                quality = 0.45
+                encoded = encode(cgImage: cgImage, format: config.format, quality: quality)
+            }
+        }
+
+        guard let finalData = encoded else { return nil }
+        let hash = SHA256.hash(data: finalData)
+            .prefix(8)
+            .map { String(format: "%02x", $0) }
+            .joined()
+        let elapsedMs = max(1, Int(((CFAbsoluteTimeGetCurrent() - startTime) * 1000.0).rounded()))
+
+        return PreparedReceiptImage(
+            data: finalData,
+            originalBytes: max(originalBytes, finalData.count),
+            compressedBytes: finalData.count,
+            width: cgImage.width,
+            height: cgImage.height,
+            qualityUsed: quality,
+            format: config.format,
+            filter: config.filter,
+            sha256: hash,
+            didAutoCrop: didAutoCrop,
+            processingMilliseconds: elapsedMs
+        )
+    }
+
+    // MARK: - Fast On-Device Vision OCR
+
+    /// Returns normalized top-left `(x, y)` OCR text boxes from Apple Vision for row reconstruction & quality scoring.
+    public static func recognizeTextBoxes(in imageData: Data) async -> [RecognizedTextBox] {
+        #if canImport(Vision)
+        return await Task.detached(priority: .userInitiated) {
+            guard let source = CGImageSourceCreateWithData(imageData as CFData, nil),
+                  let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+                return []
+            }
+            let request = VNRecognizeTextRequest()
+            request.recognitionLevel = .accurate
+            request.usesLanguageCorrection = true
+
+            let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
+            do {
+                try handler.perform([request])
+            } catch {
+                return []
+            }
+            let observations = request.results ?? []
+            return observations.compactMap { obs -> RecognizedTextBox? in
+                guard let candidate = obs.topCandidates(1).first else { return nil }
+                let b = obs.boundingBox
+                // Convert Vision bottom-left origin to top-left origin (`0...1`).
+                return RecognizedTextBox(
+                    text: candidate.string,
+                    minX: Double(b.minX),
+                    minY: Double(1.0 - b.maxY),
+                    maxX: Double(b.maxX),
+                    maxY: Double(1.0 - b.minY),
+                    confidence: Double(candidate.confidence)
+                )
+            }
+        }.value
+        #else
+        return []
+        #endif
+    }
+
+    /// Runs offline Apple Vision text recognition and reconstructs coordinate-sorted lines.
+    public static func recognizeText(in imageData: Data) async -> String {
+        let boxes = await recognizeTextBoxes(in: imageData)
+        return ReceiptQuickParser.reconstructLines(from: boxes).transcript
+    }
+
+    // MARK: - Downsampling & Document Edge Crop
+
+    private static func loadDownsampledCIImage(from rawData: Data, maxPixelSize: Int) -> CIImage? {
+        guard let source = CGImageSourceCreateWithData(rawData as CFData, nil) else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceShouldCacheImmediately: false,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: max(400, maxPixelSize)
+        ]
+        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+            return nil
+        }
+        return CIImage(cgImage: cgImage)
+    }
+
+    private static func detectAndCropDocument(in image: CIImage) -> CIImage? {
+        #if canImport(Vision)
+        let extent = image.extent
+        guard extent.width > 100, extent.height > 100 else { return nil }
+
+        let request = VNDetectRectanglesRequest()
+        request.maximumObservations = 1
+        request.minimumConfidence = 0.65
+        request.minimumAspectRatio = 0.25
+        request.maximumAspectRatio = 1.0
+        request.minimumSize = 0.30
+
+        let handler = VNImageRequestHandler(ciImage: image, options: [:])
+        do {
+            try handler.perform([request])
+        } catch {
+            return nil
+        }
+        guard let rect = request.results?.first else { return nil }
+
+        // Perspective-correct to a crisp flat rectangle when confidence is high.
+        let topLeft = CGPoint(x: extent.origin.x + rect.topLeft.x * extent.width, y: extent.origin.y + rect.topLeft.y * extent.height)
+        let topRight = CGPoint(x: extent.origin.x + rect.topRight.x * extent.width, y: extent.origin.y + rect.topRight.y * extent.height)
+        let bottomLeft = CGPoint(x: extent.origin.x + rect.bottomLeft.x * extent.width, y: extent.origin.y + rect.bottomLeft.y * extent.height)
+        let bottomRight = CGPoint(x: extent.origin.x + rect.bottomRight.x * extent.width, y: extent.origin.y + rect.bottomRight.y * extent.height)
+
+        let correction = CIFilter.perspectiveCorrection()
+        correction.inputImage = image
+        correction.topLeft = topLeft
+        correction.topRight = topRight
+        correction.bottomLeft = bottomLeft
+        correction.bottomRight = bottomRight
+        guard let output = correction.outputImage, output.extent.width > 120, output.extent.height > 120 else {
+            return nil
+        }
+        // Reject tiny/degenerate detections.
+        let areaRatio = (output.extent.width * output.extent.height) / max(1, extent.width * extent.height)
+        guard areaRatio >= 0.25 && areaRatio <= 0.98 else { return nil }
+        return output
+        #else
+        return nil
+        #endif
+    }
+
+    // MARK: - Filters & Encoding
+
+    private static func applyFilter(_ filter: ImageFilterMode, to image: CIImage) -> CIImage {
+        switch filter {
+        case .original:
+            return image
+        case .enhanced:
+            let controls = CIFilter.colorControls()
+            controls.inputImage = image
+            controls.contrast = 1.18
+            controls.brightness = 0.03
+            controls.saturation = 0.92
+            return controls.outputImage ?? image
+        case .documentBW:
+            let mono = CIFilter.photoEffectMono()
+            mono.inputImage = image
+            let bw = mono.outputImage ?? image
+
+            let controls = CIFilter.colorControls()
+            controls.inputImage = bw
+            controls.contrast = 1.38
+            controls.brightness = 0.06
+            controls.saturation = 0.0
+            return controls.outputImage ?? bw
+        }
+    }
+
+    private static func encode(cgImage: CGImage, format: ImageExportFormat, quality: Double) -> Data? {
+        let data = NSMutableData()
+        let utType: UTType = (format == .heic) ? .heic : .jpeg
+        guard let destination = CGImageDestinationCreateWithData(
+            data,
+            utType.identifier as CFString,
+            1,
+            nil
+        ) else {
+            guard format == .heic,
+                  let jpegDest = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil) else {
+                return nil
+            }
+            let opts: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: quality]
+            CGImageDestinationAddImage(jpegDest, cgImage, opts as CFDictionary)
+            guard CGImageDestinationFinalize(jpegDest) else { return nil }
+            return data as Data
+        }
+
+        let options: [CFString: Any] = [
+            kCGImageDestinationLossyCompressionQuality: quality
+        ]
+        CGImageDestinationAddImage(destination, cgImage, options as CFDictionary)
+        guard CGImageDestinationFinalize(destination) else { return nil }
+        return data as Data
+    }
+
+    public static func platformImage(from data: Data) -> PlatformImage? {
+        #if canImport(UIKit)
+        return UIImage(data: data)
+        #elseif canImport(AppKit)
+        return NSImage(data: data)
+        #else
+        return nil
+        #endif
+    }
+}
