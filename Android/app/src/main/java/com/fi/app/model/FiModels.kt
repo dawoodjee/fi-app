@@ -11,10 +11,13 @@ import java.util.UUID
 
 /**
  * Canonical release metadata shared across Android UI.
- * Versioning format: `0.<minor>.<x>.<y>` (minor: milestone 1–999, x: small improvements, y: debugging/hotfixes).
+ * Versioning format: `0.<minor>.<x>` for releases, `0.<minor>.<x>.<y>` only for debug versions (`y > 0`), no `v` prefix.
  */
 object FiAppInfo {
-    const val VERSION = "0.3.0.0"
+    const val MINOR = 3
+    const val IMPROVEMENT = 0
+    const val DEBUG = 0
+    val VERSION: String = if (DEBUG > 0) "0.$MINOR.$IMPROVEMENT.$DEBUG" else "0.$MINOR.$IMPROVEMENT"
     const val AUTHOR_NAME = "Adam Dawoodjee"
     const val AUTHOR_DOMAIN = "adam.dawoodjee.com"
     const val AUTHOR_URL = "https://adam.dawoodjee.com"

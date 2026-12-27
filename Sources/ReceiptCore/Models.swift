@@ -1,11 +1,14 @@
 import Foundation
 
 /// Canonical release metadata shared across Apple apps and documentation.
-/// Versioning format: `0.<minor>.<x>.<y>` (minor: milestone 1–999, x: small improvements, y: debugging/hotfixes).
+/// Versioning format: `0.<minor>.<x>` for releases, `0.<minor>.<x>.<y>` only for debug versions (`y > 0`), no `v` prefix.
 public enum FiAppInfo {
-    public static let version = "0.3.0.0"
-    public static let marketingVersion = "0.3.0"
-    public static let buildNumber = 3000
+    public static let minor = 3
+    public static let improvement = 0
+    public static let debug = 0
+    public static let version: String = debug > 0 ? "0.\(minor).\(improvement).\(debug)" : "0.\(minor).\(improvement)"
+    public static let marketingVersion = "0.\(minor).\(improvement)"
+    public static let buildNumber = minor * 1000 + improvement * 10 + debug
     public static let authorName = "Adam Dawoodjee"
     public static let authorDomain = "adam.dawoodjee.com"
     public static let authorURL = URL(string: "https://adam.dawoodjee.com")!

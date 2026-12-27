@@ -397,7 +397,7 @@ private fun FiRootApp(store: FiStore) {
             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 FiLogoBadge(size = 76.dp)
                 Text(
-                    text = "v${FiAppInfo.VERSION}",
+                    text = FiAppInfo.VERSION,
                     fontFamily = SpaceMonoRegularFamily,
                     fontSize = 13.sp,
                     color = FiPalette.brandInk.copy(alpha = 0.72f)

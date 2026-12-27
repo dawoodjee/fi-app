@@ -16,7 +16,10 @@ import kotlin.js.json
  * Talks directly to same-origin `/api/method/fi.api.*` using token auth stored in localStorage.
  */
 object FiWebInfo {
-    const val VERSION = "0.3.0.0"
+    const val MINOR = 3
+    const val IMPROVEMENT = 0
+    const val DEBUG = 0
+    val VERSION: String = if (DEBUG > 0) "0.$MINOR.$IMPROVEMENT.$DEBUG" else "0.$MINOR.$IMPROVEMENT"
     const val AUTHOR = "Adam Dawoodjee"
     const val AUTHOR_URL = "https://adam.dawoodjee.com"
     const val GITHUB_URL = "https://github.com/dawoodjee/fi-app"
@@ -274,7 +277,7 @@ private fun render() {
         root.innerHTML = """
             <div class="splash">
                 <div class="fi-badge" style="width:76px;height:76px;font-size:34px;border-radius:20px;border:1px solid rgba(255,255,255,0.12)">Fi</div>
-                <div class="mono small" style="opacity:.7">v${FiWebInfo.VERSION}</div>
+                <div class="mono small" style="opacity:.7">${FiWebInfo.VERSION}</div>
                 <div class="small" style="opacity:.55">Made by ${FiWebInfo.AUTHOR}</div>
             </div>
         """.trimIndent()
@@ -326,7 +329,7 @@ private fun render() {
             $bodyHtml
         </div>
         <div class="footer">
-            <div><strong style="color:#111113">Fi</strong> <span class="mono">v${FiWebInfo.VERSION}</span> · Kotlin/JS Web Management</div>
+            <div><strong style="color:#111113">Fi</strong> <span class="mono">${FiWebInfo.VERSION}</span> · Kotlin/JS Web Management</div>
             <div>
                 <a href="${FiWebInfo.AUTHOR_URL}" target="_blank" rel="noopener">Made by ${FiWebInfo.AUTHOR}</a>
                 &nbsp;·&nbsp;
@@ -368,7 +371,7 @@ private fun renderLogin(): String = """
                 &nbsp;·&nbsp;
                 <a href="${FiWebInfo.GITHUB_URL}" target="_blank" rel="noopener" style="color:var(--ink)">GitHub</a>
             </div>
-            <div class="mono small muted" style="text-align:center">v${FiWebInfo.VERSION}</div>
+            <div class="mono small muted" style="text-align:center">${FiWebInfo.VERSION}</div>
         </div>
     </div>
 """.trimIndent()

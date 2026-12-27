@@ -342,7 +342,7 @@ private struct FiSplashOverlay: View {
                 .ignoresSafeArea()
             VStack(spacing: 14) {
                 FiLogoBadge(size: 72)
-                Text("v\(FiAppInfo.version)")
+                Text(FiAppInfo.version)
                     .font(SpaceMonoFont.regular(size: 13))
                     .foregroundStyle(Color.white.opacity(0.68))
                 Text("Made by \(FiAppInfo.authorName)")
