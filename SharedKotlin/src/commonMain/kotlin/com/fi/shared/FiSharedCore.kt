@@ -8,7 +8,7 @@ import kotlin.math.round
  * Zero platform-specific dependencies (`java.time`, `org.json`, DOM, etc.).
  */
 object FiSharedInfo {
-    const val MINOR = 6
+    const val MINOR = 7
     const val IMPROVEMENT = 0
     const val DEBUG = 0
     val VERSION: String = if (DEBUG > 0) "0.$MINOR.$IMPROVEMENT.$DEBUG" else "0.$MINOR.$IMPROVEMENT"
@@ -51,7 +51,8 @@ data class SharedReceiptInput(
     val taxAmount: Double? = null,
     val dateIso: String,
     val sha256: String? = null,
-    val remoteName: String? = null
+    val remoteName: String? = null,
+    val taxId: String? = null
 )
 
 data class SharedDuplicateMatch(
@@ -256,7 +257,7 @@ object FiSharedAccounting {
                 sb.append(fields.joinToString(",") { escCsv(it) }).append('\n')
             }
         } else {
-            sb.append("fi_receipt,supplier,posting_date,bill_no,currency,expense_category,tax_amount,grand_total,scope\n")
+            sb.append("fi_receipt,supplier,posting_date,bill_no,currency,expense_category,tax_id,tax_amount,grand_total,scope\n")
             for (r in rows) {
                 val fields = listOf(
                     r.remoteName ?: r.id,
@@ -265,6 +266,7 @@ object FiSharedAccounting {
                     r.remoteName ?: r.id.take(12),
                     FiSharedAnalytics.normalizedCurrency(r.currency),
                     r.category.ifBlank { "Uncategorized" },
+                    r.taxId.orEmpty(),
                     format2(r.taxAmount ?: 0.0),
                     format2(r.total ?: 0.0),
                     r.scope
@@ -340,4 +342,46 @@ data class SharedUserReimbursement(
 ) {
     val totalClaimed: Double get() = pendingTotal + approvedTotal + reimbursedTotal
     val isOverCap: Boolean get() = monthlyCap > 0.0 && totalClaimed > monthlyCap
+}
+
+enum class TaxPreset(val code: String, val displayName: String, val vatRatePercent: Double, val taxIdLabel: String) {
+    ZM("ZM", "Zambia · ZRA (16%)", 16.0, "TPIN"),
+    ZA("ZA", "South Africa · SARS (15%)", 15.0, "VAT Reg"),
+    KE("KE", "Kenya · KRA (16%)", 16.0, "KRA PIN"),
+    GB("GB", "UK · HMRC (20%)", 20.0, "VAT No"),
+    US("US", "US · Sales Tax", 0.0, "EIN"),
+    NONE("NONE", "None / Custom", 0.0, "Tax ID");
+
+    companion object {
+        fun fromCode(raw: String?): TaxPreset =
+            entries.firstOrNull { it.code.equals(raw?.trim(), ignoreCase = true) } ?: ZM
+    }
+}
+
+object FiSharedTax {
+    private val zmTpinRegex = Regex("""(?i)\b(?:TPIN|T\.?P\.?I\.?N\.?)\s*[:#\-]?\s*(\d{10})\b""")
+    private val zaVatRegex = Regex("""(?i)\b(?:VAT(?:\s*NO|\s*REG)?)\s*[:#\-]?\s*(\d{10})\b""")
+    private val kePinRegex = Regex("""(?i)\b(?:PIN|KRA)\s*[:#\-]?\s*([AP]\d{9}[A-Z])\b""")
+    private val gbVatRegex = Regex("""(?i)\b(GB\s?\d{9})\b""")
+    private val genericTaxIdRegex = Regex("""(?i)\b(?:TAX\s*ID|TIN|VAT\s*NO|EIN)\s*[:#\-]?\s*([A-Z0-9\-]{6,15})\b""")
+
+    fun extractTaxId(ocrText: String, preset: TaxPreset = TaxPreset.ZM): String? {
+        if (ocrText.isBlank()) return null
+        val match = when (preset) {
+            TaxPreset.ZM -> zmTpinRegex.find(ocrText) ?: genericTaxIdRegex.find(ocrText)
+            TaxPreset.ZA -> zaVatRegex.find(ocrText) ?: genericTaxIdRegex.find(ocrText)
+            TaxPreset.KE -> kePinRegex.find(ocrText) ?: genericTaxIdRegex.find(ocrText)
+            TaxPreset.GB -> gbVatRegex.find(ocrText) ?: genericTaxIdRegex.find(ocrText)
+            TaxPreset.US, TaxPreset.NONE -> genericTaxIdRegex.find(ocrText)
+        }
+        return match?.groupValues?.getOrNull(1)?.replace(" ", "")?.trim()?.uppercase()?.takeIf { it.isNotEmpty() }
+    }
+
+    fun validateTaxAmount(subtotal: Double?, tax: Double?, total: Double?, preset: TaxPreset): Boolean {
+        if (preset.vatRatePercent <= 0.0 || tax == null || tax <= 0.0) return true
+        val base = subtotal ?: total?.let { it - tax } ?: return true
+        if (base <= 0.0) return true
+        val rate = (tax / base) * 100.0
+        return abs(rate - preset.vatRatePercent) <= 2.5
+    }
 }

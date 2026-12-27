@@ -1,0 +1,36 @@
+name: Fi CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["*"]
+  pull_request:
+    branches: [main]
+
+jobs:
+  swift-and-mcp:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run Swift ReceiptCore tests
+        run: swift test
+      - name: Run MCP server tests
+        run: python3 -m unittest -v MCP/test_mcp_server.py
+
+  kotlin-kmp-web-android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.0.0"
+      - name: Test SharedKotlin KMP core
+        run: gradle -p SharedKotlin jvmTest --no-daemon
+      - name: Build Kotlin Multiplatform Web bundle
+        run: gradle -p Web jsBrowserProductionWebpack --no-daemon
+      - name: Run Android JVM unit tests
+        run: gradle -p Android testDebugUnitTest --no-daemon

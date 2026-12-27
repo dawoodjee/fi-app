@@ -17,10 +17,10 @@
 - **`0.5.1`** — Inline click-to-edit UX with subtle editable cues across Apple, Android & Web; **free & open source · bring your own AI** messaging; default multi-tenant `fi.bantoo.app` with self-hosted toggle in Settings; Admin-configurable external **ERPNext site connection & remote promotion**.
 - **`0.5.2`** — Seamless faint dotted-underline inline editing across Apple, Android & Web (zero box chrome, smooth transition).
 - **`0.6.0`** — Team approval workflow (`Pending Review → Approved → Reimbursed`) with Admin batch actions, receipt splits & per-user monthly spending caps, reimbursement summary export (CSV & Print/PDF), auto-verify on manual edits, and MCP tools `fi_set_approval_status` & `fi_reimbursement_summary`.
+- **`0.7.0`** — **Local AI extraction engine** (`LocalAIExtractor` / `FiLocalAI` over OpenAI-compatible/Ollama endpoints, zero cloud), **country-aware tax compliance presets** (`ZM · ZRA 16% TPIN`, `ZA · SARS 15%`, `KE · KRA 16%`, `GB · HMRC 20%`, `US`), inline-editable `Tax ID / TPIN` across Apple/Android/Web, and **GitHub Actions CI** (`.github/workflows/ci.yml`).
 
 ## Planned Iterations
 
-### `0.7.0` — Smart On-Device AI & Tax Compliance
-- Optional downloadable tiny quantized parser (`PP-OCR` + 0.5B–1B local model) for completely offline arbitrary-layout invoice parsing.
-- Country-aware tax presets (Zambia ZRA TPIN/VAT 16%, South Africa VAT 15%, US sales tax) with automatic TPIN/tax-ID extraction for Business invoices.
-- Public release polish: automated GitHub Actions CI building Kotlin/JS bundle, Android APK, Swift tests, and MCP tests on every tag.
+### Stabilization & UX Cleanup (`0.7.1`, `0.7.2`)
+- Iteration 1: Remove remaining compiler warnings, tighten empty states & error banners, and ensure smooth keyboard/focus polish.
+- Iteration 2: End-to-end UX consistency audit across Apple, Android, Web & Frappe with final regression verification.

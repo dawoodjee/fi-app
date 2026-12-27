@@ -530,6 +530,19 @@ fun ReceiptDetailPane(
                 )
             }
             Row(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Tax ID / TPIN", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+                InlineEditableText(
+                    value = receipt.taxId.orEmpty(),
+                    placeholder = "Add TPIN",
+                    mono = true,
+                    textAlign = TextAlign.End,
+                    onCommit = { next ->
+                        val cleaned = next.trim().uppercase()
+                        store.recordUserAdjustment(receipt, receipt.copy(taxId = cleaned.ifEmpty { null }))
+                    }
+                )
+            }
+            Row(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("Total", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
                 InlineEditableText(
                     value = receipt.total?.let { String.format(java.util.Locale.US, "%.2f", it) }.orEmpty(),

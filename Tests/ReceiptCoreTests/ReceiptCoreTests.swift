@@ -432,4 +432,12 @@ struct ReceiptCoreTests {
         #expect(bills[0].merchant == "FiberNet")
         #expect(bills[0].occurrences == 2)
     }
+
+    @Test("Country tax presets extract TPIN / KRA PIN and validate VAT")
+    func taxPresetsAndTpin() {
+        #expect(TaxCountryPreset.zm.extractTaxId(from: "Lusaka Pharmacy\nTPIN: 1001234567\nTotal K116.00") == "1001234567")
+        #expect(TaxCountryPreset.ke.extractTaxId(from: "Nairobi Mart\nKRA PIN: P051234567A") == "P051234567A")
+        #expect(TaxCountryPreset.zm.validateTax(subtotal: 100, tax: 16, total: 116) == true)
+        #expect(TaxCountryPreset.zm.validateTax(subtotal: 100, tax: 5, total: 105) == false)
+    }
 }

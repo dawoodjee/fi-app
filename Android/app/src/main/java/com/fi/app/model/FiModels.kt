@@ -15,7 +15,7 @@ import java.util.UUID
  * Versioning format: `0.<minor>.<x>` for releases, `0.<minor>.<x>.<y>` only for debug versions (`y > 0`), no `v` prefix.
  */
 object FiAppInfo {
-    const val MINOR = 6
+    const val MINOR = 7
     const val IMPROVEMENT = 0
     const val DEBUG = 0
     val VERSION: String = if (DEBUG > 0) "0.$MINOR.$IMPROVEMENT.$DEBUG" else "0.$MINOR.$IMPROVEMENT"
@@ -337,6 +337,7 @@ data class ReceiptRecord(
     val currency: String = "ZMW",
     val subtotal: Double? = null,
     val taxAmount: Double? = null,
+    val taxId: String? = null,
     val total: Double? = null,
     val category: String = "Uncategorized",
     val paymentMethod: String = "",
@@ -381,6 +382,7 @@ data class ReceiptRecord(
         put("currency", currency.uppercase(Locale.ROOT))
         if (subtotal != null) put("subtotal", subtotal) else put("subtotal", JSONObject.NULL)
         if (taxAmount != null) put("taxAmount", taxAmount) else put("taxAmount", JSONObject.NULL)
+        if (!taxId.isNullOrBlank()) put("taxId", taxId)
         if (total != null) put("total", total) else put("total", JSONObject.NULL)
         put("category", category)
         put("paymentMethod", paymentMethod)
@@ -432,6 +434,7 @@ data class ReceiptRecord(
                 currency = obj.optString("currency", "ZMW").ifBlank { "ZMW" }.uppercase(Locale.ROOT),
                 subtotal = obj.optNullableDouble("subtotal"),
                 taxAmount = obj.optNullableDouble("taxAmount"),
+                taxId = obj.optString("taxId").takeIf { it.isNotBlank() && it != "null" },
                 total = obj.optNullableDouble("total"),
                 category = obj.optString("category", "Uncategorized").ifBlank { "Uncategorized" },
                 paymentMethod = obj.optString("paymentMethod", ""),

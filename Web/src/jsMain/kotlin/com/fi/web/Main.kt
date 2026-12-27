@@ -615,6 +615,7 @@ private fun renderReceiptModal(r: dynamic): String {
     val cur = esc((r.currency as? String) ?: "ZMW")
     val total = (r.total as? Number)?.toString() ?: ""
     val tax = (r.taxAmount as? Number)?.toString() ?: ""
+    val taxId = esc((r.taxId as? String) ?: "")
     val scope = (r.scope as? String) ?: "business"
     val notes = esc((r.notes as? String) ?: "")
     val remoteName = esc((r.frappeSync?.remoteName as? String) ?: "")
@@ -672,6 +673,7 @@ private fun renderReceiptModal(r: dynamic): String {
                 <div class="grid-3" style="margin-bottom:14px">
                     <div><div class="label">Total</div><input id="edit-total" class="inline-edit mono" value="$total" placeholder="0.00" style="width:100%;margin-top:4px"></div>
                     <div><div class="label">Tax / VAT</div><input id="edit-tax" class="inline-edit mono" value="$tax" placeholder="0.00" style="width:100%;margin-top:4px"></div>
+                    <div><div class="label">Tax ID / TPIN</div><input id="edit-tax-id" class="inline-edit mono" value="$taxId" placeholder="Optional" style="width:100%;margin-top:4px"></div>
                     <div><div class="label">Currency</div><input id="edit-cur" class="inline-edit mono" value="$cur" style="width:100%;margin-top:4px"></div>
                 </div>
                 <div class="grid-3" style="margin-bottom:16px">
@@ -1088,6 +1090,7 @@ private fun bindReceiptModal() {
         val merch = (document.getElementById("edit-merch") as? HTMLInputElement)?.value?.trim().orEmpty()
         val total = (document.getElementById("edit-total") as? HTMLInputElement)?.value?.trim()?.toDoubleOrNull()
         val tax = (document.getElementById("edit-tax") as? HTMLInputElement)?.value?.trim()?.toDoubleOrNull()
+        val taxId = (document.getElementById("edit-tax-id") as? HTMLInputElement)?.value?.trim()?.uppercase() ?: ""
         val cat = (document.getElementById("edit-cat")?.asDynamic()?.value as? String) ?: "Uncategorized"
         val sc = (document.getElementById("edit-scope")?.asDynamic()?.value as? String) ?: "business"
         val cur = (document.getElementById("edit-cur") as? HTMLInputElement)?.value?.trim()?.uppercase().orEmpty().ifBlank { "ZMW" }
@@ -1101,7 +1104,7 @@ private fun bindReceiptModal() {
         }.toTypedArray()
 
         val updateData = json(
-            "merchant" to merch, "total" to total, "taxAmount" to tax,
+            "merchant" to merch, "total" to total, "taxAmount" to tax, "taxId" to taxId,
             "category" to cat, "scope" to sc, "currency" to cur,
             "notes" to notes, "lineItems" to cleanItems,
             "userCorrected" to true, "status" to "extracted"

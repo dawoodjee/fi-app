@@ -51,5 +51,9 @@ class FiSharedCoreTest {
         val reimbCsv = FiSharedAccounting.buildReimbursementCsv(listOf(reimb))
         assertTrue(reimbCsv.contains("ada@co.com"))
         assertTrue(reimbCsv.contains(",yes"))
+
+        assertEquals("1001234567", FiSharedTax.extractTaxId("Lusaka Shop\nTPIN: 1001234567\nTotal K116.00", TaxPreset.ZM))
+        assertEquals("P051234567A", FiSharedTax.extractTaxId("KRA PIN: P051234567A", TaxPreset.KE))
+        assertTrue(FiSharedTax.validateTaxAmount(100.0, 16.0, 116.0, TaxPreset.ZM))
     }
 }

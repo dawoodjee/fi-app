@@ -344,6 +344,23 @@ struct ReceiptDetailView: View {
                 }
             }
             HStack {
+                Label("Tax ID / TPIN", systemImage: "number")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                InlineEditableValue(
+                    value: receipt.taxId ?? "",
+                    placeholder: "Add TPIN",
+                    mono: true,
+                    alignment: .trailing
+                ) { next in
+                    var updated = receipt
+                    let trimmed = next.trimmingCharacters(in: .whitespacesAndNewlines)
+                    updated.taxId = trimmed.isEmpty ? nil : trimmed.uppercased()
+                    store.recordUserAdjustment(original: receipt, updated: updated)
+                }
+            }
+            HStack {
                 Label("Total", systemImage: "banknote")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)

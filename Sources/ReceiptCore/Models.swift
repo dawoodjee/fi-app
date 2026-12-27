@@ -3,7 +3,7 @@ import Foundation
 /// Canonical release metadata shared across Apple apps and documentation.
 /// Versioning format: `0.<minor>.<x>` for releases, `0.<minor>.<x>.<y>` only for debug versions (`y > 0`), no `v` prefix.
 public enum FiAppInfo {
-    public static let minor = 6
+    public static let minor = 7
     public static let improvement = 0
     public static let debug = 0
     public static let version: String = debug > 0 ? "0.\(minor).\(improvement).\(debug)" : "0.\(minor).\(improvement)"
@@ -349,6 +349,7 @@ public struct ReceiptRecord: Identifiable, Codable, Hashable, Sendable {
     public var currency: String
     public var subtotal: Double?
     public var taxAmount: Double?
+    public var taxId: String?
     public var total: Double?
     public var category: String
     public var paymentMethod: String
@@ -381,6 +382,7 @@ public struct ReceiptRecord: Identifiable, Codable, Hashable, Sendable {
         currency: String = "USD",
         subtotal: Double? = nil,
         taxAmount: Double? = nil,
+        taxId: String? = nil,
         total: Double? = nil,
         category: String = "Uncategorized",
         paymentMethod: String = "",
@@ -412,6 +414,7 @@ public struct ReceiptRecord: Identifiable, Codable, Hashable, Sendable {
         self.currency = currency
         self.subtotal = subtotal
         self.taxAmount = taxAmount
+        self.taxId = taxId
         self.total = total
         self.category = category
         self.paymentMethod = paymentMethod
@@ -446,6 +449,7 @@ public struct ReceiptRecord: Identifiable, Codable, Hashable, Sendable {
         self.currency = try c.decodeIfPresent(String.self, forKey: .currency) ?? "USD"
         self.subtotal = try c.decodeIfPresent(Double.self, forKey: .subtotal)
         self.taxAmount = try c.decodeIfPresent(Double.self, forKey: .taxAmount)
+        self.taxId = try c.decodeIfPresent(String.self, forKey: .taxId)
         self.total = try c.decodeIfPresent(Double.self, forKey: .total)
         self.category = try c.decodeIfPresent(String.self, forKey: .category) ?? "Uncategorized"
         self.paymentMethod = try c.decodeIfPresent(String.self, forKey: .paymentMethod) ?? ""
