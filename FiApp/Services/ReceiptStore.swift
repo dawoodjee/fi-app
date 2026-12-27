@@ -59,6 +59,7 @@ public final class ReceiptStore {
     private static let localCategoriesKey = "fi.local.categories.v3"
     private static let localBudgetsKey = "fi.local.budgets.v3"
     private static let localVendorRulesKey = "fi.local.vendorRules.v3"
+    private static let localAIConfigDefaultsKey = "fi.localAI.config.v1"
 
     public var receipts: [ReceiptRecord] = []
     public var imageStore: [UUID: Data] = [:]
@@ -76,6 +77,13 @@ public final class ReceiptStore {
     public var localCategories: [String] = ReceiptCategories.all
     public var localBudgets: [String: CurrencyBudget] = [:]
     public var localVendorRules: [VendorRule] = []
+    public var localAIConfig: LocalAIConfig = LocalAIConfig() {
+        didSet {
+            if let data = try? JSONEncoder().encode(localAIConfig) {
+                UserDefaults.standard.set(data, forKey: Self.localAIConfigDefaultsKey)
+            }
+        }
+    }
 
     private var isUploadWorkerRunning = false
     private var isPullingRemote = false
@@ -126,6 +134,10 @@ public final class ReceiptStore {
         if let rulesData = UserDefaults.standard.data(forKey: Self.localVendorRulesKey),
            let rules = try? JSONDecoder().decode([VendorRule].self, from: rulesData) {
             self.localVendorRules = rules
+        }
+        if let aiData = UserDefaults.standard.data(forKey: Self.localAIConfigDefaultsKey),
+           let aiCfg = try? JSONDecoder().decode(LocalAIConfig.self, from: aiData) {
+            self.localAIConfig = aiCfg
         }
 
         if let rawPreset = UserDefaults.standard.string(forKey: Self.presetDefaultsKey),
@@ -377,6 +389,30 @@ public final class ReceiptStore {
             createdAt: Date()
         )
         ReceiptQuickParser.apply(parsed, to: &record)
+        if (record.taxId ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           let extractedTaxId = TaxCountryPreset.zm.extractTaxId(from: parsed.cleanedTranscript) {
+            record.taxId = extractedTaxId
+        }
+        if localAIConfig.enabled, !parsed.cleanedTranscript.isEmpty {
+            let cfg = localAIConfig
+            let transcript = parsed.cleanedTranscript
+            if let ai = try? await LocalAIExtractor.structure(
+                ocrText: transcript,
+                config: cfg,
+                categories: cats,
+                taxPreset: .zm
+            ) {
+                if let m = ai.merchant, !m.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { record.merchant = m }
+                if let c = ai.currency, !c.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { record.currency = c.uppercased() }
+                if let s = ai.subtotal, s > 0 { record.subtotal = s }
+                if let t = ai.taxAmount, t >= 0 { record.taxAmount = t }
+                if let tid = ai.taxId, !tid.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { record.taxId = tid.uppercased() }
+                if let tot = ai.total, tot > 0 { record.total = tot }
+                if let cat = ai.category, !cat.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { record.category = cat }
+                if let pm = ai.paymentMethod, !pm.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { record.paymentMethod = pm }
+                if let items = ai.lineItems, !items.isEmpty { record.lineItems = items }
+            }
+        }
 
         if !allowDuplicate, let dup = ReceiptAnalytics.findDuplicate(candidate: record, imageSha256: prepared.sha256, existing: receipts) {
             return QuickCaptureResult(
@@ -602,7 +638,7 @@ public final class ReceiptStore {
 
         #if os(macOS)
         if session.isSystemManager {
-            try? writeDesktopMCPConfig(session: session)
+            _ = try? writeDesktopMCPConfig(session: session)
         }
         #endif
 

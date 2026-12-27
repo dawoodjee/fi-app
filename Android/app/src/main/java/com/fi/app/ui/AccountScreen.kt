@@ -60,6 +60,8 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.fi.app.ReceiptImagePrep
+import com.fi.app.core.FiLocalAI
+import com.fi.app.core.LocalAIConfig
 import com.fi.app.model.CompressionPreset
 import com.fi.app.model.ExpenseScope
 import com.fi.app.model.FiAppInfo
@@ -103,6 +105,8 @@ fun AccountScreen(store: FiStore) {
     var erpnextApiSecret by remember { mutableStateOf("") }
     var isTestingErp by remember { mutableStateOf(false) }
     var configMessage by remember { mutableStateOf<String?>(null) }
+    var isTestingLocalAI by remember { mutableStateOf(false) }
+    var localAIMessage by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(store.activeAccountID, store.activeSession?.companyName, store.activeSession?.workspaceStage) {
         store.activeSession?.let { s ->
@@ -334,6 +338,60 @@ fun AccountScreen(store: FiStore) {
                 SoftChip("Preview", store.postScanMode == PostScanBehavior.PREVIEW, { store.updatePostScanMode(PostScanBehavior.PREVIEW) })
                 Spacer(Modifier.width(6.dp))
                 SoftChip("Batch", store.postScanMode == PostScanBehavior.CONTINUOUS, { store.updatePostScanMode(PostScanBehavior.CONTINUOUS) })
+            }
+        }
+
+        // Local AI (Offline)
+        FiCard(modifier = Modifier.fillMaxWidth()) {
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("LOCAL AI (OFFLINE)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = FontWeight.SemiBold)
+                    Text("Zero-cloud structuring via Ollama / llama.cpp.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Switch(
+                    checked = store.localAIConfig.enabled,
+                    onCheckedChange = { store.updateLocalAIConfig(store.localAIConfig.copy(enabled = it)) }
+                )
+            }
+            if (store.localAIConfig.enabled) {
+                Spacer(Modifier.height(10.dp))
+                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    LocalAIConfig.presetModels.forEach { model ->
+                        SoftChip(model, store.localAIConfig.model == model, {
+                            store.updateLocalAIConfig(store.localAIConfig.copy(model = model))
+                        })
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = store.localAIConfig.endpointUrl,
+                    onValueChange = { store.updateLocalAIConfig(store.localAIConfig.copy(endpointUrl = it)) },
+                    label = { Text("Endpoint URL") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedButton(
+                        enabled = !isTestingLocalAI,
+                        onClick = {
+                            scope.launch {
+                                isTestingLocalAI = true
+                                localAIMessage = null
+                                try {
+                                    localAIMessage = FiLocalAI.testConnection(store.localAIConfig)
+                                } catch (e: Exception) {
+                                    localAIMessage = "Unreachable: ${e.message}"
+                                } finally {
+                                    isTestingLocalAI = false
+                                }
+                            }
+                        }
+                    ) { Text(if (isTestingLocalAI) "Testing…" else "Test Local AI") }
+                    localAIMessage?.let {
+                        Text(it, style = MaterialTheme.typography.bodySmall, color = if (it.startsWith("Connected")) FiPalette.green else MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
             }
         }
 

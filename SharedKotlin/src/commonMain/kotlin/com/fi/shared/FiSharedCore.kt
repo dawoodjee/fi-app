@@ -9,7 +9,7 @@ import kotlin.math.round
  */
 object FiSharedInfo {
     const val MINOR = 7
-    const val IMPROVEMENT = 0
+    const val IMPROVEMENT = 1
     const val DEBUG = 0
     val VERSION: String = if (DEBUG > 0) "0.$MINOR.$IMPROVEMENT.$DEBUG" else "0.$MINOR.$IMPROVEMENT"
     const val AUTHOR_NAME = "Adam Dawoodjee"

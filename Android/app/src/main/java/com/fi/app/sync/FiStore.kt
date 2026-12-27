@@ -7,9 +7,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.fi.app.core.DuplicateMatch
 import com.fi.app.core.FiAnalytics
+import com.fi.app.core.FiLocalAI
 import com.fi.app.core.FiQuickParser
+import com.fi.app.core.LocalAIConfig
 import com.fi.app.core.PhotoPriceMatch
 import com.fi.app.core.QuickParsedReceipt
+import com.fi.shared.FiSharedTax
+import com.fi.shared.TaxPreset
 import com.fi.app.model.CompressionPreset
 import com.fi.app.model.CurrencyBudget
 import com.fi.app.model.DocumentType
@@ -91,6 +95,15 @@ class FiStore(private val context: Context) {
         private set
     var showTechnicalDetails by mutableStateOf(prefs.getBoolean("show_technical", false))
         private set
+    var localAIConfig by mutableStateOf(
+        LocalAIConfig(
+            enabled = prefs.getBoolean("local_ai_enabled", false),
+            endpointUrl = prefs.getString("local_ai_url", "http://127.0.0.1:11434/v1/chat/completions")
+                ?: "http://127.0.0.1:11434/v1/chat/completions",
+            model = prefs.getString("local_ai_model", "qwen2.5:1.5b") ?: "qwen2.5:1.5b"
+        )
+    )
+        private set
 
     var localCategories by mutableStateOf<List<String>>(loadLocalCategories())
         private set
@@ -165,6 +178,15 @@ class FiStore(private val context: Context) {
     fun updateCompressionPreset(preset: CompressionPreset) {
         compressionPreset = preset
         prefs.edit().putString("compression_preset", preset.rawValue).apply()
+    }
+
+    fun updateLocalAIConfig(config: LocalAIConfig) {
+        localAIConfig = config
+        prefs.edit()
+            .putBoolean("local_ai_enabled", config.enabled)
+            .putString("local_ai_url", config.endpointUrl)
+            .putString("local_ai_model", config.model)
+            .apply()
     }
 
     // MARK: - Zero-Prompt Capture & Handwritten Ink Fallback
@@ -263,6 +285,32 @@ class FiStore(private val context: Context) {
                 asset = asset
             )
             record = FiQuickParser.apply(parsed, record)
+            if (record.taxId.isNullOrBlank()) {
+                FiSharedTax.extractTaxId(parsed.cleanedTranscript, TaxPreset.ZM)?.let { extracted ->
+                    record = record.copy(taxId = extracted)
+                }
+            }
+            if (localAIConfig.enabled && parsed.cleanedTranscript.isNotBlank()) {
+                val ai = FiLocalAI.structure(
+                    ocrText = parsed.cleanedTranscript,
+                    config = localAIConfig,
+                    categories = cats,
+                    taxPreset = TaxPreset.ZM
+                )
+                if (ai != null) {
+                    record = record.copy(
+                        merchant = ai.merchant ?: record.merchant,
+                        currency = ai.currency?.uppercase(Locale.ROOT) ?: record.currency,
+                        subtotal = ai.subtotal?.takeIf { it > 0.0 } ?: record.subtotal,
+                        taxAmount = ai.taxAmount?.takeIf { it >= 0.0 } ?: record.taxAmount,
+                        taxId = ai.taxId?.uppercase(Locale.ROOT) ?: record.taxId,
+                        total = ai.total?.takeIf { it > 0.0 } ?: record.total,
+                        category = ai.category ?: record.category,
+                        paymentMethod = ai.paymentMethod ?: record.paymentMethod,
+                        lineItems = ai.lineItems.ifEmpty { record.lineItems }
+                    )
+                }
+            }
 
             if (!allowDuplicate) {
                 val dup = FiAnalytics.findDuplicate(record, prep.sha256, receipts)

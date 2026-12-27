@@ -46,6 +46,8 @@ struct SettingsView: View {
 
     @State private var mcpStatusMessage: String?
     @State private var copiedMCPConfig = false
+    @State private var isTestingLocalAI = false
+    @State private var localAIMessage: String?
 
     private static let mcpBinaryPath = "/Users/quan/Swift/MCP/fi-mcp"
 
@@ -118,6 +120,7 @@ struct SettingsView: View {
 
             accountsSection
             scanDefaultsSection
+            localAISection
             categoriesSection
 
             // Admin & Technical settings strictly visible to System Manager
@@ -388,6 +391,84 @@ struct SettingsView: View {
             }
         } header: {
             Text("Scanning")
+        }
+    }
+
+    // MARK: - Local AI (Offline)
+
+    private var localAISection: some View {
+        Section {
+            Toggle(isOn: $store.localAIConfig.enabled) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Local AI (Offline)")
+                        .font(.subheadline.weight(.medium))
+                    Text("Zero-cloud structuring over OCR text via Ollama / llama.cpp.")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            if store.localAIConfig.enabled {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(LocalAIConfig.presetModels, id: \.self) { model in
+                            let selected = store.localAIConfig.model == model
+                            Button {
+                                store.localAIConfig.model = model
+                            } label: {
+                                Text(model)
+                                    .font(SpaceMonoFont.regular(size: 11))
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .background(selected ? Color.primary : Color.secondary.opacity(0.12))
+                                    .foregroundStyle(selected ? Color.white : Color.primary)
+                                    .clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+
+                TextField("Endpoint URL", text: $store.localAIConfig.endpointURL, prompt: Text("http://127.0.0.1:11434/v1/chat/completions"))
+                    #if os(iOS)
+                    .textInputAutocapitalization(.never)
+                    .keyboardType(.URL)
+                    #endif
+                    .autocorrectionDisabled()
+                    .font(SpaceMonoFont.regular(size: 11))
+
+                HStack {
+                    Button {
+                        isTestingLocalAI = true
+                        localAIMessage = nil
+                        let cfg = store.localAIConfig
+                        Task {
+                            do {
+                                localAIMessage = try await LocalAIExtractor.testConnection(config: cfg)
+                            } catch {
+                                localAIMessage = "Unreachable: \(error.localizedDescription)"
+                            }
+                            isTestingLocalAI = false
+                        }
+                    } label: {
+                        HStack(spacing: 6) {
+                            if isTestingLocalAI { ProgressView().controlSize(.small) }
+                            Text(isTestingLocalAI ? "Testing…" : "Test Local AI")
+                        }
+                    }
+                    .disabled(isTestingLocalAI)
+                    Spacer()
+                    if let localAIMessage {
+                        Text(localAIMessage)
+                            .font(.caption2)
+                            .foregroundStyle(localAIMessage.hasPrefix("Connected") ? Color.green : Color.secondary)
+                            .lineLimit(1)
+                    }
+                }
+            }
+        } header: {
+            Text("Local AI (Offline)")
         }
     }
 

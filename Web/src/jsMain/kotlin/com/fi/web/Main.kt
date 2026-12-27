@@ -648,6 +648,25 @@ private fun renderReceiptModal(r: dynamic): String {
     }
     val ldt = r.frappeSync?.linkedDoctype as? String
     val lname = r.frappeSync?.linkedName as? String
+    val isAdmin = profile?.is_admin == true || profile?.is_system_manager == true
+    val apStatus = (r.approvalStatus as? String) ?: "pending_review"
+    val apBadgeHtml = when (apStatus) {
+        "approved" -> """<span class="pill pill-indigo">Approved</span>"""
+        "reimbursed" -> """<span class="pill pill-green">Reimbursed</span>"""
+        "rejected" -> """<span class="pill" style="background:rgba(220,38,38,0.12);color:var(--red)">Rejected</span>"""
+        else -> """<span class="pill pill-gray">Pending Review</span>"""
+    }
+    val approvalModalHtml = if (isAdmin && remoteName.isNotEmpty()) {
+        """
+        <div style="margin-bottom:14px;padding:10px 14px;background:var(--bg);border-radius:12px;display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+            <span class="label">Approval</span>
+            $apBadgeHtml
+            <div class="spacer"></div>
+            ${if (apStatus != "approved") """<button class="btn" id="btn-modal-approve">Approve</button>""" else ""}
+            ${if (apStatus != "reimbursed") """<button class="btn btn-green" id="btn-modal-reimburse">Mark Reimbursed</button>""" else ""}
+        </div>
+        """.trimIndent()
+    } else ""
     val accountingHtml = if (!ldt.isNullOrEmpty() && !lname.isNullOrEmpty()) {
         """<span class="pill pill-green">Linked: ${esc(ldt)} · ${esc(lname)}</span>"""
     } else {
@@ -693,6 +712,7 @@ private fun renderReceiptModal(r: dynamic): String {
                     </div>
                     $itemsRows
                 </div>
+                $approvalModalHtml
                 <div style="margin-bottom:16px;padding:12px 14px;background:var(--bg);border-radius:12px;display:flex;align-items:center;gap:10px;flex-wrap:wrap">
                     $accountingHtml
                 </div>
@@ -843,6 +863,7 @@ private fun renderSettings(): String {
     val erpUrl = esc((profile?.erpnext_url as? String) ?: "")
     val erpComp = esc((profile?.erpnext_company as? String) ?: "")
     val hasErpCreds = profile?.has_erpnext_credentials == true
+    val taxCountry = ((profile?.tax_country as? String) ?: "ZM").uppercase()
     val adminSection = if (isAdmin) """
         <div class="card">
             <div class="row" style="margin-bottom:12px">
@@ -853,6 +874,14 @@ private fun renderSettings(): String {
             <div class="grid-3">
                 <div><div class="label">Company Name</div><input id="cfg-company" value="$company" ${if (stage == "live") "disabled" else ""} style="width:100%;margin-top:4px"></div>
                 <div><div class="label">Default Currency</div><input id="cfg-cur" value="$defCur" style="width:100%;margin-top:4px"></div>
+                <div><div class="label">Tax Preset</div><select id="cfg-tax" style="width:100%;margin-top:4px">
+                    <option value="ZM" ${if (taxCountry == "ZM") "selected" else ""}>ZM · ZRA 16%</option>
+                    <option value="ZA" ${if (taxCountry == "ZA") "selected" else ""}>ZA · SARS 15%</option>
+                    <option value="KE" ${if (taxCountry == "KE") "selected" else ""}>KE · KRA 16%</option>
+                    <option value="GB" ${if (taxCountry == "GB") "selected" else ""}>GB · HMRC 20%</option>
+                    <option value="US" ${if (taxCountry == "US") "selected" else ""}>US · Sales Tax</option>
+                    <option value="NONE" ${if (taxCountry == "NONE") "selected" else ""}>None / Custom</option>
+                </select></div>
                 <div><div class="label">Team Visibility</div><select id="cfg-vis" style="width:100%;margin-top:4px">
                     <option value="own_only" ${if (vis == "own_only") "selected" else ""}>Members see own</option>
                     <option value="everyone" ${if (vis == "everyone") "selected" else ""}>Everyone sees all</option>
@@ -1150,6 +1179,18 @@ private fun bindReceiptModal() {
     }
     document.getElementById("btn-promote-pi")?.addEventListener("click", { promote("Purchase Invoice") })
     document.getElementById("btn-promote-ec")?.addEventListener("click", { promote("Expense Claim") })
+    fun setSingleApproval(nextStatus: String) {
+        val r = selectedReceipt ?: return
+        val remoteName = r.frappeSync?.remoteName as? String ?: return
+        apiCall("POST", "/api/method/fi.api.set_approval_status", json("name" to remoteName, "approval_status" to nextStatus))
+            .then<Unit> { _: dynamic ->
+                selectedReceipt = null
+                statusBanner = "Marked ${nextStatus.replace("_", " ")}."
+                loadAllData()
+            }.catch { err: Throwable -> errorBanner = err.message; render() }
+    }
+    document.getElementById("btn-modal-approve")?.addEventListener("click", { setSingleApproval("approved") })
+    document.getElementById("btn-modal-reimburse")?.addEventListener("click", { setSingleApproval("reimbursed") })
 }
 
 private fun bindInsights() {
@@ -1225,6 +1266,7 @@ private fun bindSettings() {
     fun saveCfg(nextStage: String?) {
         val comp = (document.getElementById("cfg-company") as? HTMLInputElement)?.value?.trim() ?: (profile?.company_name as? String ?: "")
         val cur = (document.getElementById("cfg-cur") as? HTMLInputElement)?.value?.trim()?.uppercase() ?: "ZMW"
+        val taxC = (document.getElementById("cfg-tax")?.asDynamic()?.value as? String) ?: "ZM"
         val vis = (document.getElementById("cfg-vis")?.asDynamic()?.value as? String) ?: "own_only"
         val ai = (document.getElementById("cfg-ai")?.asDynamic()?.value as? String) ?: "shared_mcp"
         val erpUrl = (document.getElementById("cfg-erp-url") as? HTMLInputElement)?.value?.trim() ?: ""
@@ -1233,7 +1275,7 @@ private fun bindSettings() {
         val erpSecret = (document.getElementById("cfg-erp-secret") as? HTMLInputElement)?.value?.trim() ?: ""
         apiCall("POST", "/api/method/fi.api.update_site_config", json(
             "company_name" to comp, "workspace_stage" to (nextStage ?: profile?.workspace_stage ?: "pilot"),
-            "default_currency" to cur, "team_visibility" to vis, "ai_mode" to ai,
+            "default_currency" to cur, "tax_country" to taxC, "team_visibility" to vis, "ai_mode" to ai,
             "erpnext_url" to erpUrl, "erpnext_company" to erpComp,
             "erpnext_api_key" to erpKey, "erpnext_api_secret" to erpSecret
         )).then<Unit> { me: dynamic ->
