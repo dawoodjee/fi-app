@@ -165,6 +165,29 @@ private fun injectStyles() {
             font-size: 13px; background: #fff; color: var(--ink); font-family: inherit;
         }
         input:focus, select:focus, textarea:focus { outline: 2px solid #111113; outline-offset: -1px; }
+        .inline-edit {
+            border: 1px solid transparent;
+            border-bottom: 1.5px dashed rgba(17,17,19,0.28);
+            border-radius: 6px;
+            background: rgba(17,17,19,0.02);
+            padding: 5px 8px;
+            transition: background .15s, border-color .15s;
+        }
+        .inline-edit:hover {
+            background: rgba(17,17,19,0.055);
+            border-bottom-color: rgba(17,17,19,0.55);
+        }
+        .inline-edit:focus {
+            background: #fff;
+            border: 1px solid #111113;
+            outline: none;
+        }
+        .edit-cue {
+            font-size: 11px;
+            color: var(--muted);
+            margin-left: 4px;
+            opacity: .75;
+        }
         .table-wrap { overflow-x: auto; }
         table { width: 100%; border-collapse: collapse; font-size: 13px; }
         th { text-align: left; color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .04em; padding: 10px 8px; border-bottom: 1px solid var(--line); }
@@ -409,7 +432,7 @@ private fun render() {
             $bodyHtml
         </div>
         <div class="footer">
-            <div><strong style="color:#111113">Fi</strong> <span class="mono">${FiSharedInfo.VERSION}</span> · Kotlin Multiplatform Web</div>
+            <div><strong style="color:#111113">Fi</strong> <span class="mono">${FiSharedInfo.VERSION}</span> · Free &amp; open source · Bring your own AI</div>
             <div>
                 <a href="${FiSharedInfo.AUTHOR_URL}" target="_blank" rel="noopener">Made by ${FiSharedInfo.AUTHOR_NAME}</a>
                 &nbsp;·&nbsp;
@@ -594,9 +617,9 @@ private fun renderReceiptModal(r: dynamic): String {
             val amt = money(qty * unit, cur)
             """
             <div class="row" style="margin-bottom:8px;gap:8px">
-                <input class="li-desc" data-li-idx="$idx" value="$desc" placeholder="Item description" style="flex:2;min-width:160px">
-                <input class="li-qty" data-li-idx="$idx" type="number" step="0.01" value="$qty" placeholder="Qty" style="width:76px">
-                <input class="li-unit" data-li-idx="$idx" type="number" step="0.01" value="$unit" placeholder="Price" style="width:96px">
+                <input class="li-desc inline-edit" data-li-idx="$idx" value="$desc" placeholder="Item description ✎" style="flex:2;min-width:160px">
+                <input class="li-qty inline-edit" data-li-idx="$idx" type="number" step="0.01" value="$qty" placeholder="Qty" style="width:76px">
+                <input class="li-unit inline-edit" data-li-idx="$idx" type="number" step="0.01" value="$unit" placeholder="Price" style="width:96px">
                 <span class="mono small" style="min-width:80px;text-align:right">$amt</span>
                 <button class="btn" data-li-rm="$idx" data-tip="Remove item" style="padding:6px 10px">×</button>
             </div>
@@ -619,18 +642,18 @@ private fun renderReceiptModal(r: dynamic): String {
         <div class="modal-bg" id="modal-bg">
             <div class="modal" style="padding:26px">
                 <div class="row" style="margin-bottom:18px">
-                    <div>
-                        <div style="font-size:18px;font-weight:700">${merch.ifBlank { "Untitled Receipt" }}</div>
-                        <div class="small muted mono">$remoteName</div>
+                    <div style="flex:1;min-width:220px">
+                        <input id="edit-merch" class="inline-edit" value="$merch" placeholder="Merchant name ✎" style="font-size:18px;font-weight:700;width:100%" data-tip="Click to edit merchant name">
+                        <div class="small muted mono" style="margin-top:4px">$remoteName <span class="edit-cue">✎ Click any dashed field to edit</span></div>
                     </div>
                     <div class="spacer"></div>
                     <button class="btn" id="btn-close-modal" data-tip="Close inspector">Close</button>
                 </div>
                 <div style="text-align:center;margin-bottom:18px;background:var(--bg);padding:14px;border-radius:14px">$imgHtml</div>
                 <div class="grid-3" style="margin-bottom:14px">
-                    <div><div class="label">Merchant</div><input id="edit-merch" value="$merch" style="width:100%;margin-top:4px"></div>
-                    <div><div class="label">Total</div><input id="edit-total" value="$total" style="width:100%;margin-top:4px"></div>
-                    <div><div class="label">Tax / VAT</div><input id="edit-tax" value="$tax" style="width:100%;margin-top:4px"></div>
+                    <div><div class="label">Total <span class="edit-cue">✎</span></div><input id="edit-total" class="inline-edit mono" value="$total" placeholder="0.00" style="width:100%;margin-top:4px"></div>
+                    <div><div class="label">Tax / VAT <span class="edit-cue">✎</span></div><input id="edit-tax" class="inline-edit mono" value="$tax" placeholder="0.00" style="width:100%;margin-top:4px"></div>
+                    <div><div class="label">Currency <span class="edit-cue">✎</span></div><input id="edit-cur" class="inline-edit mono" value="$cur" style="width:100%;margin-top:4px"></div>
                 </div>
                 <div class="grid-3" style="margin-bottom:16px">
                     <div><div class="label">Category</div><select id="edit-cat" style="width:100%;margin-top:4px">$catOptions</select></div>
@@ -638,7 +661,7 @@ private fun renderReceiptModal(r: dynamic): String {
                         <option value="business" ${if (scope == "business") "selected" else ""}>Business</option>
                         <option value="personal" ${if (scope == "personal") "selected" else ""}>Personal</option>
                     </select></div>
-                    <div><div class="label">Currency</div><input id="edit-cur" value="$cur" style="width:100%;margin-top:4px"></div>
+                    <div><div class="label">Notes <span class="edit-cue">✎</span></div><input id="edit-notes" class="inline-edit" value="$notes" placeholder="Add note" style="width:100%;margin-top:4px"></div>
                 </div>
                 <div style="margin-bottom:18px;padding:14px;background:var(--bg);border-radius:14px">
                     <div class="row" style="margin-bottom:10px">
@@ -652,7 +675,6 @@ private fun renderReceiptModal(r: dynamic): String {
                 <div style="margin-bottom:16px;padding:12px 14px;background:var(--bg);border-radius:12px;display:flex;align-items:center;gap:10px;flex-wrap:wrap">
                     $accountingHtml
                 </div>
-                <div style="margin-bottom:18px"><div class="label">Notes</div><textarea id="edit-notes" rows="2" style="width:100%;margin-top:4px">$notes</textarea></div>
                 <div class="row">
                     <button class="btn btn-danger" id="btn-delete-receipt" data-tip="Delete this receipt">Delete</button>
                     <div class="spacer"></div>
@@ -776,6 +798,9 @@ private fun renderSettings(): String {
         """.trimIndent()
     } else ""
 
+    val erpUrl = esc((profile?.erpnext_url as? String) ?: "")
+    val erpComp = esc((profile?.erpnext_company as? String) ?: "")
+    val hasErpCreds = profile?.has_erpnext_credentials == true
     val adminSection = if (isAdmin) """
         <div class="card">
             <div class="row" style="margin-bottom:12px">
@@ -791,7 +816,22 @@ private fun renderSettings(): String {
                     <option value="everyone" ${if (vis == "everyone") "selected" else ""}>Everyone sees all</option>
                 </select></div>
             </div>
-            <div class="row" style="margin-top:12px">
+            <div style="margin-top:16px;padding-top:14px;border-top:1px solid var(--line)">
+                <div class="row" style="margin-bottom:8px">
+                    <div class="label">ERPNext Site of Choice</div>
+                    <span class="tip-icon" data-tip="Promoted receipts push directly to this ERPNext site">i</span>
+                </div>
+                <div class="grid-3">
+                    <div><div class="label">ERPNext URL</div><input id="cfg-erp-url" value="$erpUrl" placeholder="https://erp.company.com" style="width:100%;margin-top:4px"></div>
+                    <div><div class="label">ERPNext Company</div><input id="cfg-erp-company" value="$erpComp" placeholder="My Company" style="width:100%;margin-top:4px"></div>
+                    <div><div class="label">API Key</div><input id="cfg-erp-key" placeholder="Optional" style="width:100%;margin-top:4px"></div>
+                </div>
+                <div class="row" style="margin-top:8px">
+                    <input id="cfg-erp-secret" type="password" placeholder="${if (hasErpCreds) "API Secret (saved — enter to replace)" else "API Secret"}" style="flex:1;min-width:200px">
+                    ${if (hasErpCreds) """<button class="btn" id="btn-test-erp">Test Connection</button>""" else ""}
+                </div>
+            </div>
+            <div class="row" style="margin-top:14px">
                 <select id="cfg-ai"><option value="shared_mcp" ${if (aiMode == "shared_mcp") "selected" else ""}>Shared MCP (1 admin)</option><option value="server_api" ${if (aiMode == "server_api") "selected" else ""}>Server AI API</option></select>
                 <div class="spacer"></div>
                 ${if (stage == "pilot") """<button class="btn btn-green" id="btn-go-live">Go Live (Lock Company)</button>""" else """<button class="btn" id="btn-to-pilot">Switch to Pilot</button>"""}
@@ -825,7 +865,7 @@ private fun renderSettings(): String {
                 <div class="fi-badge" style="width:40px;height:40px;font-size:18px">Fi</div>
                 <div>
                     <div style="font-weight:700">Fi Management Web App</div>
-                    <div class="mono small muted">Version ${FiSharedInfo.VERSION} · Kotlin Multiplatform</div>
+                    <div class="mono small muted">Version ${FiSharedInfo.VERSION} · Free &amp; open source · Bring your own AI</div>
                 </div>
                 <div class="spacer"></div>
                 <a class="btn" href="${FiSharedInfo.AUTHOR_URL}" target="_blank" rel="noopener">Made by ${FiSharedInfo.AUTHOR_NAME}</a>
@@ -1115,14 +1155,27 @@ private fun bindSettings() {
         val cur = (document.getElementById("cfg-cur") as? HTMLInputElement)?.value?.trim()?.uppercase() ?: "ZMW"
         val vis = (document.getElementById("cfg-vis")?.asDynamic()?.value as? String) ?: "own_only"
         val ai = (document.getElementById("cfg-ai")?.asDynamic()?.value as? String) ?: "shared_mcp"
+        val erpUrl = (document.getElementById("cfg-erp-url") as? HTMLInputElement)?.value?.trim() ?: ""
+        val erpComp = (document.getElementById("cfg-erp-company") as? HTMLInputElement)?.value?.trim() ?: ""
+        val erpKey = (document.getElementById("cfg-erp-key") as? HTMLInputElement)?.value?.trim() ?: ""
+        val erpSecret = (document.getElementById("cfg-erp-secret") as? HTMLInputElement)?.value?.trim() ?: ""
         apiCall("POST", "/api/method/fi.api.update_site_config", json(
             "company_name" to comp, "workspace_stage" to (nextStage ?: profile?.workspace_stage ?: "pilot"),
-            "default_currency" to cur, "team_visibility" to vis, "ai_mode" to ai
+            "default_currency" to cur, "team_visibility" to vis, "ai_mode" to ai,
+            "erpnext_url" to erpUrl, "erpnext_company" to erpComp,
+            "erpnext_api_key" to erpKey, "erpnext_api_secret" to erpSecret
         )).then<Unit> { me: dynamic ->
             profile = me; localStorage.setItem(PROFILE_KEY, JSON.stringify(me))
             statusBanner = "Workspace settings saved."; render()
         }.catch { err: Throwable -> errorBanner = err.message; render() }
     }
+    document.getElementById("btn-test-erp")?.addEventListener("click", {
+        apiCall("POST", "/api/method/fi.api.test_erpnext_connection", json())
+            .then<Unit> { res: dynamic ->
+                statusBanner = "Connected to ${res.erpnext_url} as ${res.user}"
+                render()
+            }.catch { err: Throwable -> errorBanner = err.message; render() }
+    })
     document.getElementById("btn-save-cfg")?.addEventListener("click", { saveCfg(null) })
     document.getElementById("btn-go-live")?.addEventListener("click", { saveCfg("live") })
     document.getElementById("btn-to-pilot")?.addEventListener("click", { saveCfg("pilot") })

@@ -524,7 +524,11 @@ class FiStore(private val context: Context) {
         aiMode: String,
         aiProvider: String,
         aiModel: String,
-        aiApiKey: String?
+        aiApiKey: String?,
+        erpnextUrl: String? = null,
+        erpnextCompany: String? = null,
+        erpnextApiKey: String? = null,
+        erpnextApiSecret: String? = null
     ) {
         val session = activeSession ?: return
         val updated = FiFrappeClient.updateSiteConfig(
@@ -537,9 +541,18 @@ class FiStore(private val context: Context) {
             aiMode = aiMode,
             aiProvider = aiProvider,
             aiModel = aiModel,
-            aiApiKey = aiApiKey
+            aiApiKey = aiApiKey,
+            erpnextUrl = erpnextUrl,
+            erpnextCompany = erpnextCompany,
+            erpnextApiKey = erpnextApiKey,
+            erpnextApiSecret = erpnextApiSecret
         )
         upsertSession(updated)
+    }
+
+    suspend fun testERPNextConnection(): Pair<String, String> {
+        val session = activeSession ?: throw FiApiException(401, "Sign in first.")
+        return FiFrappeClient.testERPNextConnection(session)
     }
 
     suspend fun createTeamInvite(email: String, fullName: String, role: String): TeamInviteLink {

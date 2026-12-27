@@ -77,6 +77,7 @@ fun AccountScreen(store: FiStore) {
     val scope = rememberCoroutineScope()
 
     var siteInput by remember { mutableStateOf(store.activeSession?.siteURL ?: "https://fi.bantoo.app") }
+    var useSelfHosted by remember { mutableStateOf(false) }
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var authStatus by remember { mutableStateOf<String?>(null) }
@@ -96,17 +97,25 @@ fun AccountScreen(store: FiStore) {
     var aiProvider by remember { mutableStateOf(store.activeSession?.aiProvider ?: "gemini") }
     var aiModel by remember { mutableStateOf(store.activeSession?.aiModel ?: "gemini-2.5-flash") }
     var aiApiKey by remember { mutableStateOf("") }
+    var erpnextUrl by remember { mutableStateOf(store.activeSession?.erpnextUrl ?: "") }
+    var erpnextCompany by remember { mutableStateOf(store.activeSession?.erpnextCompany ?: "") }
+    var erpnextApiKey by remember { mutableStateOf("") }
+    var erpnextApiSecret by remember { mutableStateOf("") }
+    var isTestingErp by remember { mutableStateOf(false) }
     var configMessage by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(store.activeAccountID, store.activeSession?.companyName, store.activeSession?.workspaceStage) {
         store.activeSession?.let { s ->
             siteInput = s.siteURL
+            useSelfHosted = !s.siteURL.equals("https://fi.bantoo.app", ignoreCase = true)
             companyName = s.displayCompanyName
             defaultCurrency = s.defaultCurrency
             teamVisibility = s.teamVisibility
             aiMode = s.aiMode
             aiProvider = s.aiProvider
             aiModel = s.aiModel
+            erpnextUrl = s.erpnextUrl
+            erpnextCompany = s.erpnextCompany
         }
     }
 
@@ -162,8 +171,23 @@ fun AccountScreen(store: FiStore) {
                 OutlinedTextField(email, { email = it }, label = { Text("Email") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 Spacer(Modifier.height(8.dp))
                 OutlinedTextField(password, { password = it }, label = { Text("Password") }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
-                Spacer(Modifier.height(8.dp))
-                OutlinedTextField(siteInput, { siteInput = it }, label = { Text("Site address") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                Spacer(Modifier.height(6.dp))
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Use self-hosted server", style = MaterialTheme.typography.labelMedium)
+                        if (!useSelfHosted) {
+                            Text("Default: fi.bantoo.app", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    Switch(checked = useSelfHosted, onCheckedChange = {
+                        useSelfHosted = it
+                        if (!it) siteInput = "https://fi.bantoo.app"
+                    })
+                }
+                if (useSelfHosted) {
+                    Spacer(Modifier.height(4.dp))
+                    OutlinedTextField(siteInput, { siteInput = it }, label = { Text("Self-hosted address") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                }
                 Spacer(Modifier.height(10.dp))
                 Button(
                     onClick = {
@@ -258,7 +282,20 @@ fun AccountScreen(store: FiStore) {
                     Spacer(Modifier.height(6.dp))
                     OutlinedTextField(password, { password = it }, label = { Text("Password") }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
                     Spacer(Modifier.height(6.dp))
-                    OutlinedTextField(siteInput, { siteInput = it }, label = { Text("Site address") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Use self-hosted server", style = MaterialTheme.typography.labelMedium)
+                            if (!useSelfHosted) Text("Default: fi.bantoo.app", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Switch(checked = useSelfHosted, onCheckedChange = {
+                            useSelfHosted = it
+                            if (!it) siteInput = "https://fi.bantoo.app"
+                        })
+                    }
+                    if (useSelfHosted) {
+                        Spacer(Modifier.height(4.dp))
+                        OutlinedTextField(siteInput, { siteInput = it }, label = { Text("Self-hosted address") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    }
                     Spacer(Modifier.height(8.dp))
                     Button(
                         onClick = {
@@ -409,13 +446,51 @@ fun AccountScreen(store: FiStore) {
                     Spacer(Modifier.height(6.dp))
                     OutlinedTextField(aiApiKey, { aiApiKey = it }, label = { Text("API Key") }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
                 }
+                Spacer(Modifier.height(12.dp))
+                HorizontalDivider(color = FiPalette.hairline())
+                Spacer(Modifier.height(10.dp))
+                Text("ERPNEXT SITE OF CHOICE", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(erpnextUrl, { erpnextUrl = it }, label = { Text("ERPNext URL") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(erpnextCompany, { erpnextCompany = it }, label = { Text("ERPNext Company") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(erpnextApiKey, { erpnextApiKey = it }, label = { Text("ERPNext API Key") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(
+                    erpnextApiSecret,
+                    { erpnextApiSecret = it },
+                    label = { Text(if (store.activeSession?.hasERPNextCredentials == true) "API Secret (saved — enter to replace)" else "API Secret") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (store.activeSession?.hasERPNextCredentials == true) {
+                    TextButton(
+                        enabled = !isTestingErp,
+                        onClick = {
+                            scope.launch {
+                                isTestingErp = true
+                                try {
+                                    val res = store.testERPNextConnection()
+                                    configMessage = "Connected to ${res.first} as ${res.second}"
+                                } catch (e: Exception) { configMessage = e.message }
+                                finally { isTestingErp = false }
+                            }
+                        }
+                    ) { Text(if (isTestingErp) "Testing…" else "Test ERPNext Connection", fontSize = 12.sp) }
+                }
                 Spacer(Modifier.height(10.dp))
                 Button(
                     onClick = {
                         scope.launch {
                             try {
-                                store.saveSiteConfig(companyName, store.workspaceStage, defaultCurrency, teamVisibility, aiMode, aiProvider, aiModel, aiApiKey.ifBlank { null })
-                                aiApiKey = ""; configMessage = "Saved."
+                                store.saveSiteConfig(
+                                    companyName, store.workspaceStage, defaultCurrency, teamVisibility,
+                                    aiMode, aiProvider, aiModel, aiApiKey.ifBlank { null },
+                                    erpnextUrl, erpnextCompany, erpnextApiKey.ifBlank { null }, erpnextApiSecret.ifBlank { null }
+                                )
+                                aiApiKey = ""; erpnextApiKey = ""; erpnextApiSecret = ""; configMessage = "Saved."
                             } catch (e: Exception) { configMessage = e.message }
                         }
                     },
@@ -461,6 +536,7 @@ fun AccountScreen(store: FiStore) {
                 Column {
                     Text("Fi", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                     Text("Version ${FiAppInfo.VERSION}", fontFamily = SpaceMonoRegularFamily, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Free & open source · Bring your own AI", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
             Spacer(Modifier.height(10.dp))

@@ -14,6 +14,7 @@
 - **`0.3.1`** — Minimal UI polish, generous whitespace, interactive tooltips, editable line items, Wi-Fi Android install script.
 - **`0.4.0`** — Removed redundant second splash screen; duplicate-receipt detection (`SHA-256` + merchant/date/total ±1%) on backend, Apple, Android & Web; budget pace warnings & recurring bill detection across all clients + MCP; multi-page scan review/reorder/stitching on Apple & Android; inline pure-Kotlin QR code SVG + drag-and-drop batch upload on `/manage`.
 - **`0.5.0`** — **Kotlin Multiplatform** shared core (`SharedKotlin/`) powering both Android and Web (`kotlin("multiplatform")`), offline-first `/manage` Web app with **Service Worker + IndexedDB** upload queue, and **ERPNext / Frappe accounting promotion** (`Purchase Invoice` / `Expense Claim` + ERPNext-ready CSV export bundles) across Frappe, MCP, Web, Apple, and Android.
+- **`0.5.1`** — Inline click-to-edit UX with subtle editable cues across Apple, Android & Web; **free & open source · bring your own AI** messaging; default multi-tenant `fi.bantoo.app` with self-hosted toggle in Settings; Admin-configurable external **ERPNext site connection & remote promotion**.
 
 ## Planned Iterations
 

@@ -191,6 +191,15 @@ struct ReceiptDetailView: View {
                 Text(ReceiptFormat.mediumDate(receipt.transactionDate))
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                InlineEditableValue(
+                    value: receipt.merchant,
+                    placeholder: "Merchant name",
+                    bold: true
+                ) { next in
+                    var updated = receipt
+                    updated.merchant = next.trimmingCharacters(in: .whitespacesAndNewlines)
+                    store.recordUserAdjustment(original: receipt, updated: updated)
+                }
             }
 
             Spacer()
@@ -295,23 +304,56 @@ struct ReceiptDetailView: View {
                 }
             }
             fieldRow(icon: "doc.text", label: "Type", value: receipt.documentType.displayName)
-            if !receipt.paymentMethod.isEmpty {
-                fieldRow(icon: "creditcard", label: "Payment", value: receipt.paymentMethod)
+            HStack {
+                Label("Payment", systemImage: "creditcard")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                InlineEditableValue(value: receipt.paymentMethod, placeholder: "Add payment") { next in
+                    var updated = receipt
+                    updated.paymentMethod = next.trimmingCharacters(in: .whitespacesAndNewlines)
+                    store.recordUserAdjustment(original: receipt, updated: updated)
+                }
             }
             if let sub = receipt.subtotal {
                 fieldRow(icon: "sum", label: "Subtotal", value: ReceiptFormat.money(sub, currency: receipt.currency), mono: true)
             }
-            if let tax = receipt.taxAmount {
-                fieldRow(icon: "percent", label: "Tax / VAT", value: ReceiptFormat.money(tax, currency: receipt.currency), mono: true)
-            }
-            if let total = receipt.total {
-                fieldRow(icon: "banknote", label: "Total", value: ReceiptFormat.money(total, currency: receipt.currency), mono: true, bold: true)
-            }
-            if !receipt.notes.isEmpty {
-                Divider().opacity(0.5)
-                Text(receipt.notes)
-                    .font(.caption)
+            HStack {
+                Label("Tax / VAT", systemImage: "percent")
+                    .font(.subheadline)
                     .foregroundStyle(.secondary)
+                Spacer()
+                InlineEditableValue(
+                    value: receipt.taxAmount.map { String(format: "%.2f", $0) } ?? "",
+                    placeholder: "0.00",
+                    mono: true
+                ) { next in
+                    var updated = receipt
+                    updated.taxAmount = Double(next.replacingOccurrences(of: ",", with: "").trimmingCharacters(in: .whitespaces))
+                    store.recordUserAdjustment(original: receipt, updated: updated)
+                }
+            }
+            HStack {
+                Label("Total", systemImage: "banknote")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                InlineEditableValue(
+                    value: receipt.total.map { String(format: "%.2f", $0) } ?? "",
+                    placeholder: "0.00",
+                    mono: true,
+                    bold: true
+                ) { next in
+                    var updated = receipt
+                    updated.total = Double(next.replacingOccurrences(of: ",", with: "").trimmingCharacters(in: .whitespaces))
+                    store.recordUserAdjustment(original: receipt, updated: updated)
+                }
+            }
+            Divider().opacity(0.5)
+            InlineEditableValue(value: receipt.notes, placeholder: "Add note") { next in
+                var updated = receipt
+                updated.notes = next.trimmingCharacters(in: .whitespacesAndNewlines)
+                store.recordUserAdjustment(original: receipt, updated: updated)
             }
         }
         .padding(16)
@@ -394,9 +436,16 @@ struct ReceiptDetailView: View {
                                 .monospacedDigit()
                             Image(systemName: "pencil")
                                 .font(.caption2)
-                                .foregroundStyle(.tertiary)
+                                .foregroundStyle(.secondary.opacity(0.75))
                         }
-                        .padding(.vertical, 4)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                        .background(Color.primary.opacity(0.025), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .strokeBorder(style: StrokeStyle(lineWidth: 0.75, dash: [3, 2]))
+                                .foregroundStyle(Color.primary.opacity(0.14))
+                        )
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -686,6 +735,83 @@ private struct EditLineItemSheet: View {
                 qtyText = item.quantity.truncatingRemainder(dividingBy: 1) == 0 ? "\(Int(item.quantity))" : String(format: "%.2f", item.quantity)
                 unitPriceText = item.unitPrice > 0 ? String(format: "%.2f", item.unitPrice) : ""
             }
+        }
+    }
+}
+
+/// Click-to-edit inline text with a subtle dashed underline and pencil cue so editable values feel unmistakably interactive.
+private struct InlineEditableValue: View {
+    let value: String
+    let placeholder: String
+    var mono: Bool = false
+    var bold: Bool = false
+    let onCommit: (String) -> Void
+
+    @State private var isEditing = false
+    @State private var draft = ""
+    @FocusState private var isFocused: Bool
+
+    var body: some View {
+        if isEditing {
+            HStack(spacing: 6) {
+                TextField(placeholder, text: $draft)
+                    .font(mono ? .subheadline.monospacedDigit() : .subheadline)
+                    .fontWeight(bold ? .semibold : .regular)
+                    .textFieldStyle(.roundedBorder)
+                    .focused($isFocused)
+                    .onSubmit(commit)
+                    .frame(minWidth: 110, maxWidth: 240)
+                Button(action: commit) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(.green)
+                }
+                .buttonStyle(.plain)
+                Button {
+                    isEditing = false
+                } label: {
+                    Image(systemName: "xmark.circle")
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+            }
+        } else {
+            Button {
+                draft = value
+                isEditing = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                    isFocused = true
+                }
+            } label: {
+                HStack(spacing: 5) {
+                    Text(value.isEmpty ? placeholder : value)
+                        .font(mono ? .subheadline.monospacedDigit() : .subheadline)
+                        .fontWeight(bold ? .semibold : .regular)
+                        .foregroundStyle(value.isEmpty ? .tertiary : .primary)
+                        .lineLimit(2)
+                    Image(systemName: "pencil")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(.secondary.opacity(0.65))
+                }
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .overlay(alignment: .bottom) {
+                    Rectangle()
+                        .stroke(style: StrokeStyle(lineWidth: 0.75, dash: [3, 2]))
+                        .foregroundStyle(Color.primary.opacity(0.22))
+                        .frame(height: 0.75)
+                        .padding(.horizontal, 4)
+                }
+            }
+            .buttonStyle(.plain)
+            .help("Click to edit")
+        }
+    }
+
+    private func commit() {
+        isEditing = false
+        if draft != value {
+            onCommit(draft)
         }
     }
 }

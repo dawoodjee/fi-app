@@ -122,7 +122,11 @@ object FiFrappeClient {
         aiMode: String,
         aiProvider: String = "gemini",
         aiModel: String = "gemini-2.5-flash",
-        aiApiKey: String? = null
+        aiApiKey: String? = null,
+        erpnextUrl: String? = null,
+        erpnextCompany: String? = null,
+        erpnextApiKey: String? = null,
+        erpnextApiSecret: String? = null
     ): FrappeSession = withContext(Dispatchers.IO) {
         val body = JSONObject().apply {
             put("company_name", companyName.trim())
@@ -134,9 +138,19 @@ object FiFrappeClient {
             put("ai_provider", aiProvider)
             put("ai_model", aiModel)
             if (!aiApiKey.isNullOrBlank()) put("ai_api_key", aiApiKey.trim())
+            if (erpnextUrl != null) put("erpnext_url", erpnextUrl.trim())
+            if (erpnextCompany != null) put("erpnext_company", erpnextCompany.trim())
+            if (!erpnextApiKey.isNullOrBlank()) put("erpnext_api_key", erpnextApiKey.trim())
+            if (!erpnextApiSecret.isNullOrBlank()) put("erpnext_api_secret", erpnextApiSecret.trim())
         }
         val res = requestJson("POST", "${session.siteURL}/api/method/fi.api.update_site_config", session.authorizationHeader, body)
         FrappeSession.fromProfileJson(res.getJSONObject("message"), session.siteURL, session.apiKey, session.apiSecret)
+    }
+
+    suspend fun testERPNextConnection(session: FrappeSession): Pair<String, String> = withContext(Dispatchers.IO) {
+        val res = requestJson("POST", "${session.siteURL}/api/method/fi.api.test_erpnext_connection", session.authorizationHeader, JSONObject())
+        val msg = res.optJSONObject("message") ?: JSONObject()
+        msg.optString("erpnext_url", session.erpnextUrl) to msg.optString("user", "")
     }
 
     suspend fun saveBudgetsAndCategories(

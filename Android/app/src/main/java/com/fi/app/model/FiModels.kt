@@ -15,7 +15,7 @@ import java.util.UUID
  */
 object FiAppInfo {
     const val MINOR = 5
-    const val IMPROVEMENT = 0
+    const val IMPROVEMENT = 1
     const val DEBUG = 0
     val VERSION: String = if (DEBUG > 0) "0.$MINOR.$IMPROVEMENT.$DEBUG" else "0.$MINOR.$IMPROVEMENT"
     const val AUTHOR_NAME = "Adam Dawoodjee"
@@ -439,6 +439,9 @@ data class FrappeSession(
     val aiProvider: String = "gemini",
     val aiModel: String = "gemini-2.5-flash",
     val hasServerAIKey: Boolean = false,
+    val erpnextUrl: String = "",
+    val erpnextCompany: String = "",
+    val hasERPNextCredentials: Boolean = false,
     val categories: List<String> = ReceiptCategories.defaultAll,
     val budgets: Map<String, CurrencyBudget> = emptyMap(),
     val vendorRules: List<VendorRule> = emptyList()
@@ -476,6 +479,9 @@ data class FrappeSession(
         put("aiProvider", aiProvider)
         put("aiModel", aiModel)
         put("hasServerAIKey", hasServerAIKey)
+        put("erpnextUrl", erpnextUrl)
+        put("erpnextCompany", erpnextCompany)
+        put("hasERPNextCredentials", hasERPNextCredentials)
         put("categories", JSONArray(categories))
         put("budgets", JSONObject().apply { budgets.forEach { (k, v) -> put(k, v.toJson()) } })
         put("vendorRules", JSONArray().apply { vendorRules.forEach { put(it.toJson()) } })
@@ -556,6 +562,9 @@ data class FrappeSession(
                 aiProvider = obj.optString("ai_provider", "gemini").ifBlank { "gemini" },
                 aiModel = obj.optString("ai_model", "gemini-2.5-flash").ifBlank { "gemini-2.5-flash" },
                 hasServerAIKey = obj.optBoolean("has_server_ai_key", false),
+                erpnextUrl = obj.optString("erpnext_url", ""),
+                erpnextCompany = obj.optString("erpnext_company", ""),
+                hasERPNextCredentials = obj.optBoolean("has_erpnext_credentials", false),
                 categories = cats,
                 budgets = buds,
                 vendorRules = rules
@@ -603,6 +612,9 @@ data class FrappeSession(
                 aiProvider = obj.optString("aiProvider", "gemini").ifBlank { "gemini" },
                 aiModel = obj.optString("aiModel", "gemini-2.5-flash").ifBlank { "gemini-2.5-flash" },
                 hasServerAIKey = obj.optBoolean("hasServerAIKey", false),
+                erpnextUrl = obj.optString("erpnextUrl", ""),
+                erpnextCompany = obj.optString("erpnextCompany", ""),
+                hasERPNextCredentials = obj.optBoolean("hasERPNextCredentials", false),
                 categories = cats,
                 budgets = buds,
                 vendorRules = rules

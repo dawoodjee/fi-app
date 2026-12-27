@@ -19,6 +19,7 @@ struct SettingsView: View {
     @State private var showSelfLinkSheet = false
 
     @State private var siteURLInput = "https://fi.bantoo.app"
+    @State private var useSelfHosted = false
     @State private var username = ""
     @State private var password = ""
     @State private var isAuthenticating = false
@@ -33,6 +34,11 @@ struct SettingsView: View {
     @State private var adminAIProvider = "gemini"
     @State private var adminAIModel = "gemini-2.5-flash"
     @State private var adminAIKey = ""
+    @State private var adminERPNextURL = ""
+    @State private var adminERPNextCompany = ""
+    @State private var adminERPNextKey = ""
+    @State private var adminERPNextSecret = ""
+    @State private var isTestingERPNext = false
     @State private var isSavingConfig = false
     @State private var configMessage: String?
     @State private var newCategoryName = ""
@@ -140,6 +146,9 @@ struct SettingsView: View {
                     Text("Version \(FiAppInfo.version)")
                         .font(SpaceMonoFont.regular(size: 11))
                         .foregroundStyle(.secondary)
+                    Text("Free & open source · Bring your own AI")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
                 }
                 Spacer()
             }
@@ -307,14 +316,39 @@ struct SettingsView: View {
         SecureField("Password", text: $password)
             .onSubmit { performSignIn() }
 
-        TextField("Site address", text: $siteURLInput, prompt: Text("https://fi.bantoo.app"))
-            #if os(iOS)
-            .textInputAutocapitalization(.never)
-            .keyboardType(.URL)
-            #endif
-            .autocorrectionDisabled()
-            .font(.caption)
-            .foregroundStyle(.secondary)
+        Toggle(isOn: $useSelfHosted) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Use self-hosted server")
+                    .font(.caption.weight(.medium))
+                if !useSelfHosted {
+                    Text("Default: fi.bantoo.app")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .onChange(of: useSelfHosted) { _, isCustom in
+            if !isCustom {
+                siteURLInput = "https://fi.bantoo.app"
+            }
+        }
+
+        if useSelfHosted {
+            HStack {
+                TextField("Self-hosted address", text: $siteURLInput, prompt: Text("https://fi.yourdomain.com"))
+                    #if os(iOS)
+                    .textInputAutocapitalization(.never)
+                    .keyboardType(.URL)
+                    #endif
+                    .autocorrectionDisabled()
+                    .font(.caption)
+                Button("Reset") {
+                    siteURLInput = "https://fi.bantoo.app"
+                    useSelfHosted = false
+                }
+                .font(.caption2)
+            }
+        }
 
         Button {
             performSignIn()
@@ -503,6 +537,47 @@ struct SettingsView: View {
                 )
             }
 
+            Divider()
+
+            Text("ERPNext Site of Choice")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+            TextField("ERPNext URL (e.g. https://erp.company.com)", text: $adminERPNextURL)
+                #if os(iOS)
+                .textInputAutocapitalization(.never)
+                .keyboardType(.URL)
+                #endif
+                .autocorrectionDisabled()
+                .font(.caption)
+            TextField("ERPNext Company", text: $adminERPNextCompany)
+                .font(.caption)
+            TextField("API Key", text: $adminERPNextKey)
+                .font(.caption.monospaced())
+                .autocorrectionDisabled()
+            SecureField(
+                store.frappeSession?.hasERPNextCredentials == true ? "API Secret (saved — enter to replace)" : "API Secret",
+                text: $adminERPNextSecret
+            )
+            .font(.caption)
+            if store.frappeSession?.hasERPNextCredentials == true {
+                Button {
+                    isTestingERPNext = true
+                    Task {
+                        do {
+                            let res = try await store.testERPNextConnection()
+                            configMessage = "Connected to \(res.url) as \(res.user)"
+                        } catch {
+                            configMessage = error.localizedDescription
+                        }
+                        isTestingERPNext = false
+                    }
+                } label: {
+                    Label(isTestingERPNext ? "Testing ERPNext…" : "Test ERPNext Connection", systemImage: "bolt.horizontal.circle")
+                        .font(.caption)
+                }
+                .disabled(isTestingERPNext)
+            }
+
             Button {
                 saveAdminConfig()
             } label: {
@@ -621,12 +696,15 @@ struct SettingsView: View {
     private func loadAdminFields() {
         guard let s = store.frappeSession else { return }
         siteURLInput = s.siteURL
+        useSelfHosted = s.siteURL.lowercased() != "https://fi.bantoo.app"
         adminCompanyName = s.displayCompanyName
         adminCurrency = s.defaultCurrency
         adminTeamVisibility = s.teamVisibility
         adminAIMode = s.aiMode
         adminAIProvider = s.aiProvider
         adminAIModel = s.aiModel
+        adminERPNextURL = s.erpnextURL
+        adminERPNextCompany = s.erpnextCompany
     }
 
     private func performSignIn() {
@@ -661,9 +739,15 @@ struct SettingsView: View {
                     aiMode: adminAIMode,
                     aiProvider: adminAIProvider,
                     aiModel: adminAIModel,
-                    aiAPIKey: adminAIKey.isEmpty ? nil : adminAIKey
+                    aiAPIKey: adminAIKey.isEmpty ? nil : adminAIKey,
+                    erpnextURL: adminERPNextURL,
+                    erpnextCompany: adminERPNextCompany,
+                    erpnextAPIKey: adminERPNextKey.isEmpty ? nil : adminERPNextKey,
+                    erpnextAPISecret: adminERPNextSecret.isEmpty ? nil : adminERPNextSecret
                 )
                 adminAIKey = ""
+                adminERPNextKey = ""
+                adminERPNextSecret = ""
                 configMessage = stage == .live ? "Now Live!" : (stage == .pilot ? "Switched to Pilot." : "Saved.")
             } catch {
                 configMessage = error.localizedDescription

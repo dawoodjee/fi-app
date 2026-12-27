@@ -671,7 +671,11 @@ public final class ReceiptStore {
         aiMode: String,
         aiProvider: String = "gemini",
         aiModel: String = "gemini-2.5-flash",
-        aiAPIKey: String? = nil
+        aiAPIKey: String? = nil,
+        erpnextURL: String? = nil,
+        erpnextCompany: String? = nil,
+        erpnextAPIKey: String? = nil,
+        erpnextAPISecret: String? = nil
     ) async throws {
         guard let current = frappeSession else { return }
         let client = FrappeClient(session: current, deviceName: Self.deviceLabel)
@@ -684,10 +688,21 @@ public final class ReceiptStore {
             aiMode: aiMode,
             aiProvider: aiProvider,
             aiModel: aiModel,
-            aiAPIKey: aiAPIKey
+            aiAPIKey: aiAPIKey,
+            erpnextURL: erpnextURL,
+            erpnextCompany: erpnextCompany,
+            erpnextAPIKey: erpnextAPIKey,
+            erpnextAPISecret: erpnextAPISecret
         )
         upsertSession(updated)
         lastUsedScope = updated.defaultScope
+    }
+
+    public func testERPNextConnection() async throws -> (url: String, user: String) {
+        guard let current = frappeSession else {
+            throw FrappeClientError.httpError(statusCode: 401, message: "Sign in first.")
+        }
+        return try await FrappeClient(session: current, deviceName: Self.deviceLabel).testERPNextConnection()
     }
 
     public func generateTeamInvite(email: String, fullName: String, role: String) async throws -> TeamInviteLink {

@@ -4,7 +4,7 @@ import Foundation
 /// Versioning format: `0.<minor>.<x>` for releases, `0.<minor>.<x>.<y>` only for debug versions (`y > 0`), no `v` prefix.
 public enum FiAppInfo {
     public static let minor = 5
-    public static let improvement = 0
+    public static let improvement = 1
     public static let debug = 0
     public static let version: String = debug > 0 ? "0.\(minor).\(improvement).\(debug)" : "0.\(minor).\(improvement)"
     public static let marketingVersion = "0.\(minor).\(improvement)"

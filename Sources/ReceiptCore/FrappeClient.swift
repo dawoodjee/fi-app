@@ -25,6 +25,9 @@ public struct FrappeSession: Codable, Hashable, Sendable, Identifiable {
     public var aiProvider: String
     public var aiModel: String
     public var hasServerAIKey: Bool
+    public var erpnextURL: String
+    public var erpnextCompany: String
+    public var hasERPNextCredentials: Bool
     public var categories: [String]
     public var budgets: [String: CurrencyBudget]
     public var vendorRules: [VendorRule]
@@ -67,6 +70,9 @@ public struct FrappeSession: Codable, Hashable, Sendable, Identifiable {
         aiProvider: String = "gemini",
         aiModel: String = "gemini-2.5-flash",
         hasServerAIKey: Bool = false,
+        erpnextURL: String = "",
+        erpnextCompany: String = "",
+        hasERPNextCredentials: Bool = false,
         categories: [String] = ReceiptCategories.all,
         budgets: [String: CurrencyBudget] = [:],
         vendorRules: [VendorRule] = []
@@ -90,6 +96,9 @@ public struct FrappeSession: Codable, Hashable, Sendable, Identifiable {
         self.aiProvider = aiProvider
         self.aiModel = aiModel
         self.hasServerAIKey = hasServerAIKey
+        self.erpnextURL = erpnextURL
+        self.erpnextCompany = erpnextCompany
+        self.hasERPNextCredentials = hasERPNextCredentials
         self.categories = categories.isEmpty ? ReceiptCategories.all : categories
         self.budgets = budgets
         self.vendorRules = vendorRules
@@ -119,6 +128,9 @@ public struct FrappeSession: Codable, Hashable, Sendable, Identifiable {
         self.aiProvider = try c.decodeIfPresent(String.self, forKey: .aiProvider) ?? "gemini"
         self.aiModel = try c.decodeIfPresent(String.self, forKey: .aiModel) ?? "gemini-2.5-flash"
         self.hasServerAIKey = try c.decodeIfPresent(Bool.self, forKey: .hasServerAIKey) ?? false
+        self.erpnextURL = try c.decodeIfPresent(String.self, forKey: .erpnextURL) ?? ""
+        self.erpnextCompany = try c.decodeIfPresent(String.self, forKey: .erpnextCompany) ?? ""
+        self.hasERPNextCredentials = try c.decodeIfPresent(Bool.self, forKey: .hasERPNextCredentials) ?? false
         let decodedCats = try c.decodeIfPresent([String].self, forKey: .categories) ?? []
         self.categories = decodedCats.isEmpty ? ReceiptCategories.all : decodedCats
         self.budgets = try c.decodeIfPresent([String: CurrencyBudget].self, forKey: .budgets) ?? [:]
@@ -349,6 +361,10 @@ public struct FrappeClient: ReceiptSyncClient, Sendable {
         aiProvider: String = "gemini",
         aiModel: String = "gemini-2.5-flash",
         aiAPIKey: String? = nil,
+        erpnextURL: String? = nil,
+        erpnextCompany: String? = nil,
+        erpnextAPIKey: String? = nil,
+        erpnextAPISecret: String? = nil,
         categories: [String]? = nil,
         budgets: [String: CurrencyBudget]? = nil
     ) async throws -> FrappeSession {
@@ -366,6 +382,18 @@ public struct FrappeClient: ReceiptSyncClient, Sendable {
         }
         if let aiAPIKey, !aiAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             body["ai_api_key"] = aiAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if let erpnextURL {
+            body["erpnext_url"] = erpnextURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if let erpnextCompany {
+            body["erpnext_company"] = erpnextCompany.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if let erpnextAPIKey, !erpnextAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            body["erpnext_api_key"] = erpnextAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if let erpnextAPISecret, !erpnextAPISecret.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            body["erpnext_api_secret"] = erpnextAPISecret.trimmingCharacters(in: .whitespacesAndNewlines)
         }
         if let categories, let data = try? JSONEncoder().encode(categories), let str = String(data: data, encoding: .utf8) {
             body["categories_json"] = str
@@ -537,6 +565,21 @@ public struct FrappeClient: ReceiptSyncClient, Sendable {
         return Data(base64Encoded: b64, options: .ignoreUnknownCharacters)
     }
 
+    public func testERPNextConnection() async throws -> (url: String, user: String) {
+        let data = try await Self.performJSONRequest(
+            urlString: "\(session.siteURL)/api/method/fi.api.test_erpnext_connection",
+            method: "POST",
+            authHeader: session.authorizationHeader,
+            jsonObject: [:]
+        )
+        struct Resp: Decodable {
+            let erpnext_url: String?
+            let user: String?
+        }
+        let env = try Self.makeDecoder().decode(Envelope<Resp>.self, from: data)
+        return (env.message.erpnext_url ?? session.erpnextURL, env.message.user ?? "")
+    }
+
     public func deleteRemoteReceipt(remoteName: String) async throws {
         _ = try await Self.performJSONRequest(
             urlString: "\(session.siteURL)/api/method/fi.api.delete_receipt",
@@ -612,6 +655,9 @@ public struct FrappeClient: ReceiptSyncClient, Sendable {
         let ai_provider: String?
         let ai_model: String?
         let has_server_ai_key: Bool?
+        let erpnext_url: String?
+        let erpnext_company: String?
+        let has_erpnext_credentials: Bool?
         let categories: [String]?
         let budgets: [String: CurrencyBudget]?
         let vendor_rules: [VendorRule]?
@@ -642,6 +688,9 @@ public struct FrappeClient: ReceiptSyncClient, Sendable {
                 aiProvider: ai_provider ?? "gemini",
                 aiModel: ai_model ?? "gemini-2.5-flash",
                 hasServerAIKey: has_server_ai_key ?? false,
+                erpnextURL: erpnext_url ?? "",
+                erpnextCompany: erpnext_company ?? "",
+                hasERPNextCredentials: has_erpnext_credentials ?? false,
                 categories: (categories?.isEmpty == false) ? categories! : ReceiptCategories.all,
                 budgets: budgets ?? [:],
                 vendorRules: vendor_rules ?? []
