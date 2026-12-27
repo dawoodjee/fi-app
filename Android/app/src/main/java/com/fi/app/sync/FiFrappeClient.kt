@@ -235,6 +235,20 @@ object FiFrappeClient {
         })
     }
 
+    suspend fun promoteReceipt(session: FrappeSession, remoteName: String, targetDoctype: String = "Purchase Invoice"): JSONObject =
+        withContext(Dispatchers.IO) {
+            val res = requestJson(
+                "POST",
+                "${session.siteURL}/api/method/fi.api.promote_receipt",
+                session.authorizationHeader,
+                JSONObject().apply {
+                    put("name", remoteName)
+                    put("target_doctype", targetDoctype)
+                }
+            )
+            res.optJSONObject("message") ?: JSONObject()
+        }
+
     private fun parseInvite(msg: JSONObject, fallbackSite: String): TeamInviteLink {
         val site = msg.optString("site").ifBlank { fallbackSite }
         val code = msg.optString("code")

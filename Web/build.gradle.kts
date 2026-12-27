@@ -1,9 +1,9 @@
 plugins {
-    kotlin("js") version "2.1.20"
+    kotlin("multiplatform") version "2.1.20"
 }
 
 group = "com.fi.web"
-version = "0.3.1"
+version = "0.5.0"
 
 repositories {
     mavenCentral()
@@ -17,5 +17,10 @@ kotlin {
             }
         }
         binaries.executable()
+    }
+    sourceSets {
+        jsMain {
+            kotlin.srcDir("../SharedKotlin/src/commonMain/kotlin")
+        }
     }
 }

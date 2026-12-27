@@ -1,5 +1,11 @@
 package com.fi.web
 
+import com.fi.shared.FiSharedAccounting
+import com.fi.shared.FiSharedAnalytics
+import com.fi.shared.FiSharedFormat
+import com.fi.shared.FiSharedInfo
+import com.fi.shared.QrSvg
+import com.fi.shared.SharedReceiptInput
 import kotlinx.browser.document
 import kotlinx.browser.localStorage
 import kotlinx.browser.window
@@ -14,23 +20,9 @@ import kotlin.js.Date
 import kotlin.js.Promise
 import kotlin.js.json
 
-/**
- * Pure Kotlin/JS management web app for Fi (`https://fi.bantoo.app/manage`).
- * Talks directly to same-origin `/api/method/fi.api.*` using token auth stored in localStorage.
- */
-object FiWebInfo {
-    const val MINOR = 4
-    const val IMPROVEMENT = 0
-    const val DEBUG = 0
-    val VERSION: String = if (DEBUG > 0) "0.$MINOR.$IMPROVEMENT.$DEBUG" else "0.$MINOR.$IMPROVEMENT"
-    const val AUTHOR = "Adam Dawoodjee"
-    const val AUTHOR_URL = "https://adam.dawoodjee.com"
-    const val GITHUB_URL = "https://github.com/dawoodjee/fi-app"
-    const val LANDING_URL = "/"
-}
-
 private const val TOKEN_KEY = "fi_web_token_v3"
 private const val PROFILE_KEY = "fi_web_profile_v3"
+private const val RECEIPTS_CACHE_KEY = "fi_web_receipts_v5"
 
 private var authToken: String = localStorage.getItem(TOKEN_KEY) ?: ""
 private var profile: dynamic = try {
@@ -38,7 +30,10 @@ private var profile: dynamic = try {
     if (raw != null && raw.isNotEmpty()) JSON.parse(raw) else null
 } catch (_: Throwable) { null }
 
-private var receipts: Array<dynamic> = emptyArray()
+private var receipts: Array<dynamic> = try {
+    val raw = localStorage.getItem(RECEIPTS_CACHE_KEY)
+    if (raw != null && raw.isNotEmpty()) JSON.parse(raw) as Array<dynamic> else emptyArray()
+} catch (_: Throwable) { emptyArray() }
 private var priceRows: Array<dynamic> = emptyArray()
 private var activeTab: String = "receipts"
 private var scopeFilter: String = "all"
@@ -51,14 +46,21 @@ private var statusBanner: String? = null
 private var errorBanner: String? = null
 private var inviteLinkResult: dynamic = null
 private var isLoading: Boolean = false
+private var isOfflineCached: Boolean = false
+private var offlineQueueCount: Int = 0
 private var uploadProgress: String? = null
 private var pendingDuplicateFiles: MutableList<Pair<File, String>> = mutableListOf()
 
 fun main() {
     injectStyles()
+    window.addEventListener("online", {
+        flushOfflineQueue()
+    })
+    refreshOfflineQueueCount()
     render()
     if (authToken.isNotEmpty()) {
         loadAllData()
+        flushOfflineQueue()
     }
 }
 
@@ -236,16 +238,75 @@ private fun extractError(obj: dynamic): String? {
     return null
 }
 
-private fun money(amount: Double, currency: String): String {
-    val c = currency.uppercase().ifBlank { "ZMW" }
-    val num = amount.asDynamic().toLocaleString("en-US", json("minimumFractionDigits" to 2, "maximumFractionDigits" to 2)) as String
-    return when (c) {
-        "USD" -> "$$num"
-        "EUR" -> "€$num"
-        "GBP" -> "£$num"
-        "ZMW" -> "K$num"
-        "ZAR" -> "R$num"
-        else -> "$c $num"
+private fun money(amount: Double, currency: String): String = FiSharedFormat.money(amount, currency)
+
+private fun toSharedInput(r: dynamic): SharedReceiptInput = SharedReceiptInput(
+    id = (r.id as? String) ?: "",
+    merchant = (r.merchant as? String) ?: "",
+    category = (r.category as? String) ?: "Uncategorized",
+    currency = (r.currency as? String) ?: "ZMW",
+    scope = (r.scope as? String) ?: "business",
+    total = (r.total as? Number)?.toDouble(),
+    taxAmount = (r.taxAmount as? Number)?.toDouble(),
+    dateIso = ((r.transactionDate as? String) ?: "").take(10),
+    sha256 = (r.asset?.sha256 as? String),
+    remoteName = (r.frappeSync?.remoteName as? String)
+)
+
+private fun downloadTextFile(filename: String, text: String, mime: String = "text/csv;charset=utf-8") {
+    val blob = org.w3c.files.Blob(arrayOf(text), org.w3c.files.BlobPropertyBag(mime))
+    val url = org.w3c.dom.url.URL.createObjectURL(blob)
+    val a = document.createElement("a")
+    a.setAttribute("href", url)
+    a.setAttribute("download", filename)
+    a.asDynamic().click()
+}
+
+private fun refreshOfflineQueueCount() {
+    OfflineQueue.listAll().then<Unit> { list: Array<dynamic> ->
+        offlineQueueCount = list.size
+        render()
+    }
+}
+
+private fun flushOfflineQueue() {
+    if (authToken.isEmpty() || !(js("navigator.onLine") as Boolean)) return
+    OfflineQueue.listAll().then<Unit> { items: Array<dynamic> ->
+        offlineQueueCount = items.size
+        if (items.isEmpty()) return@then
+        fun sendNext(idx: Int, sent: Int) {
+            if (idx >= items.size) {
+                refreshOfflineQueueCount()
+                if (sent > 0) {
+                    statusBanner = "Synced $sent offline upload(s)."
+                    loadAllData()
+                }
+                return
+            }
+            val item = items[idx]
+            val id = item.id as? String ?: ""
+            val payload = json(
+                "documentType" to "receipt",
+                "scope" to (item.scope as? String ?: "business"),
+                "status" to "ready_for_ai",
+                "currency" to (item.currency as? String ?: "ZMW"),
+                "category" to "Uncategorized",
+                "asset" to json(
+                    "filename" to (item.filename as? String ?: "receipt.jpg"),
+                    "mimeType" to (item.mimeType as? String ?: "image/jpeg"),
+                    "originalBytes" to (item.sizeBytes ?: 0),
+                    "compressedBytes" to (item.sizeBytes ?: 0),
+                    "filter" to "original",
+                    "sha256" to (item.sha256 as? String ?: "")
+                )
+            )
+            apiCall("POST", "/api/method/fi.api.upload_receipt", json("payload" to payload, "image_base64" to item.base64, "device" to "Fi Web Offline"))
+                .then<Unit> { _: dynamic ->
+                    OfflineQueue.remove(id).then<Unit> { sendNext(idx + 1, sent + 1) }
+                }
+                .catch { _: Throwable -> sendNext(idx + 1, sent) }
+        }
+        sendNext(0, 0)
     }
 }
 
@@ -281,6 +342,8 @@ private fun loadAllData() {
         apiCall("GET", "/api/method/fi.api.list_receipts?limit=200")
     }.then<dynamic> { list: dynamic ->
         receipts = list as Array<dynamic>
+        try { localStorage.setItem(RECEIPTS_CACHE_KEY, JSON.stringify(receipts)) } catch (_: Throwable) {}
+        isOfflineCached = false
         apiCall("GET", "/api/method/fi.api.price_comparison?limit=150")
     }.then<Unit> { prices: dynamic ->
         priceRows = prices as Array<dynamic>
@@ -288,7 +351,11 @@ private fun loadAllData() {
         render()
     }.catch { err: Throwable ->
         isLoading = false
-        errorBanner = err.message ?: "Failed to load data."
+        if (receipts.isNotEmpty()) {
+            isOfflineCached = true
+        } else {
+            errorBanner = err.message ?: "Failed to load data."
+        }
         render()
     }
 }
@@ -318,10 +385,10 @@ private fun render() {
     root.innerHTML = """
         <div class="topbar">
             <div class="topbar-inner">
-                <a href="${FiWebInfo.LANDING_URL}" style="display:flex;align-items:center;gap:10px;text-decoration:none;color:inherit">
+                <a href="${FiSharedInfo.LANDING_URL}" style="display:flex;align-items:center;gap:10px;text-decoration:none;color:inherit">
                     <div class="fi-badge" style="width:32px;height:32px;font-size:15px">Fi</div>
                     <div>
-                        <div style="font-weight:600;font-size:14px;line-height:1.1">$company <span class="pill ${if (stage == "live") "pill-green" else "pill-orange"}" style="margin-left:4px">${if (stage == "live") "Live" else "Pilot"}</span></div>
+                        <div style="font-weight:600;font-size:14px;line-height:1.1">$company <span class="pill ${if (stage == "live") "pill-green" else "pill-orange"}" style="margin-left:4px">${if (stage == "live") "Live" else "Pilot"}</span>${if (isOfflineCached) """ <span class="pill pill-gray">Offline · cached</span>""" else ""}</div>
                         <div class="small muted">$fullName · $roleLabel</div>
                     </div>
                 </a>
@@ -336,16 +403,17 @@ private fun render() {
             </div>
         </div>
         <div class="container">
+            ${if (offlineQueueCount > 0) """<div class="banner" style="background:#EEF2FF;color:#3730A3;border:1px solid #C7D2FE;display:flex;align-items:center;gap:10px"><span>$offlineQueueCount upload(s) queued offline.</span><div class="spacer"></div><button class="btn" id="btn-sync-offline">Sync Now</button></div>""" else ""}
             ${if (statusBanner != null) """<div class="banner banner-ok">${esc(statusBanner)}</div>""" else ""}
             ${if (errorBanner != null) """<div class="banner banner-err">${esc(errorBanner)}</div>""" else ""}
             $bodyHtml
         </div>
         <div class="footer">
-            <div><strong style="color:#111113">Fi</strong> <span class="mono">${FiWebInfo.VERSION}</span> · Kotlin/JS Web Management</div>
+            <div><strong style="color:#111113">Fi</strong> <span class="mono">${FiSharedInfo.VERSION}</span> · Kotlin Multiplatform Web</div>
             <div>
-                <a href="${FiWebInfo.AUTHOR_URL}" target="_blank" rel="noopener">Made by ${FiWebInfo.AUTHOR}</a>
+                <a href="${FiSharedInfo.AUTHOR_URL}" target="_blank" rel="noopener">Made by ${FiSharedInfo.AUTHOR_NAME}</a>
                 &nbsp;·&nbsp;
-                <a href="${FiWebInfo.GITHUB_URL}" target="_blank" rel="noopener">GitHub</a>
+                <a href="${FiSharedInfo.GITHUB_URL}" target="_blank" rel="noopener">GitHub</a>
                 &nbsp;·&nbsp;
                 <a href="/app">Frappe Desk</a>
             </div>
@@ -377,13 +445,13 @@ private fun renderLogin(): String = """
             <input id="login-pwd" type="password" placeholder="Password" autocomplete="current-password">
             <button class="btn btn-primary" id="btn-login" style="padding:11px">Sign In</button>
             <div class="small muted" style="text-align:center">
-                <a href="${FiWebInfo.LANDING_URL}" style="color:var(--ink)">← Back</a>
+                <a href="${FiSharedInfo.LANDING_URL}" style="color:var(--ink)">← Back</a>
                 &nbsp;·&nbsp;
-                <a href="${FiWebInfo.AUTHOR_URL}" target="_blank" rel="noopener" style="color:var(--ink)">Made by ${FiWebInfo.AUTHOR}</a>
+                <a href="${FiSharedInfo.AUTHOR_URL}" target="_blank" rel="noopener" style="color:var(--ink)">Made by ${FiSharedInfo.AUTHOR_NAME}</a>
                 &nbsp;·&nbsp;
-                <a href="${FiWebInfo.GITHUB_URL}" target="_blank" rel="noopener" style="color:var(--ink)">GitHub</a>
+                <a href="${FiSharedInfo.GITHUB_URL}" target="_blank" rel="noopener" style="color:var(--ink)">GitHub</a>
             </div>
-            <div class="mono small muted" style="text-align:center">${FiWebInfo.VERSION}</div>
+            <div class="mono small muted" style="text-align:center">${FiSharedInfo.VERSION}</div>
         </div>
     </div>
 """.trimIndent()
@@ -535,6 +603,18 @@ private fun renderReceiptModal(r: dynamic): String {
             """.trimIndent()
         }.joinToString("\n")
     }
+    val ldt = r.frappeSync?.linkedDoctype as? String
+    val lname = r.frappeSync?.linkedName as? String
+    val accountingHtml = if (!ldt.isNullOrEmpty() && !lname.isNullOrEmpty()) {
+        """<span class="pill pill-green">Linked: ${esc(ldt)} · ${esc(lname)}</span>"""
+    } else {
+        """
+        <span class="label">Accounting</span>
+        <div class="spacer"></div>
+        <button class="btn" id="btn-promote-pi" data-tip="Create ERPNext Purchase Invoice or download import CSV">→ Purchase Invoice</button>
+        <button class="btn" id="btn-promote-ec" data-tip="Create ERPNext Expense Claim or download import CSV">→ Expense Claim</button>
+        """.trimIndent()
+    }
     return """
         <div class="modal-bg" id="modal-bg">
             <div class="modal" style="padding:26px">
@@ -569,6 +649,9 @@ private fun renderReceiptModal(r: dynamic): String {
                     </div>
                     $itemsRows
                 </div>
+                <div style="margin-bottom:16px;padding:12px 14px;background:var(--bg);border-radius:12px;display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+                    $accountingHtml
+                </div>
                 <div style="margin-bottom:18px"><div class="label">Notes</div><textarea id="edit-notes" rows="2" style="width:100%;margin-top:4px">$notes</textarea></div>
                 <div class="row">
                     <button class="btn btn-danger" id="btn-delete-receipt" data-tip="Delete this receipt">Delete</button>
@@ -596,15 +679,16 @@ private fun renderInsights(): String {
     val nowDate = Date()
     val dayOfMonth = nowDate.getDate().coerceAtLeast(1)
     val daysInMonth = Date(nowDate.getFullYear(), nowDate.getMonth() + 1, 0).getDate().coerceAtLeast(28)
-    val projectedTotal = if (monthlyLimit > 0 && dayOfMonth >= 3) (total / dayOfMonth.toDouble()) * daysInMonth.toDouble() else 0.0
-    val isPaceWarning = monthlyLimit > 0 && dayOfMonth >= 3 && total <= monthlyLimit && projectedTotal > monthlyLimit
+    val pace = FiSharedAnalytics.computeBudgetPace(total, monthlyLimit, dayOfMonth, daysInMonth, activeCurrency, "total")
+    val projectedTotal = pace.projectedMonthEnd
+    val isPaceWarning = pace.isPaceWarning
 
-    val recurringBills = detectRecurringBillsWeb(activeCurrency)
+    val recurringBills = FiSharedAnalytics.detectRecurringBills(receipts.map { toSharedInput(it) }, activeCurrency)
     val recurringHtml = if (recurringBills.isEmpty()) {
         """<div class="small muted">No recurring bills detected yet.</div>"""
     } else {
         val rows = recurringBills.take(8).joinToString("") { b ->
-            """<tr><td><strong>${esc(b.merchant)}</strong></td><td>${esc(b.category)}</td><td>~${b.cadenceDays}d (${b.occurrences}x)</td><td class="mono" style="text-align:right">${money(b.averageAmount, b.currency)}</td></tr>"""
+            """<tr><td><strong>${esc(b.merchant)}</strong></td><td>${esc(b.category)}</td><td>~${b.cadenceDays}d (${b.occurrences}x) · Next ${esc(b.nextExpectedDateIso)}</td><td class="mono" style="text-align:right">${money(b.averageAmount, b.currency)}</td></tr>"""
         }
         """<div class="table-wrap"><table><thead><tr><th>Merchant</th><th>Category</th><th>Cadence</th><th style="text-align:right">Avg</th></tr></thead><tbody>$rows</tbody></table></div>"""
     }
@@ -632,6 +716,7 @@ private fun renderInsights(): String {
         <div class="row">
             $curChips
             <div class="spacer"></div>
+            <button class="btn" id="btn-export-erpnext" data-tip="Download ERPNext Data Import CSV bundle">ERPNext Bundle</button>
             <button class="btn" id="btn-export-csv">Export CSV</button>
         </div>
         <div class="grid-3">
@@ -740,11 +825,11 @@ private fun renderSettings(): String {
                 <div class="fi-badge" style="width:40px;height:40px;font-size:18px">Fi</div>
                 <div>
                     <div style="font-weight:700">Fi Management Web App</div>
-                    <div class="mono small muted">Version ${FiWebInfo.VERSION} · Pure Kotlin/JS</div>
+                    <div class="mono small muted">Version ${FiSharedInfo.VERSION} · Kotlin Multiplatform</div>
                 </div>
                 <div class="spacer"></div>
-                <a class="btn" href="${FiWebInfo.AUTHOR_URL}" target="_blank" rel="noopener">Made by ${FiWebInfo.AUTHOR}</a>
-                <a class="btn" href="${FiWebInfo.GITHUB_URL}" target="_blank" rel="noopener">GitHub</a>
+                <a class="btn" href="${FiSharedInfo.AUTHOR_URL}" target="_blank" rel="noopener">Made by ${FiSharedInfo.AUTHOR_NAME}</a>
+                <a class="btn" href="${FiSharedInfo.GITHUB_URL}" target="_blank" rel="noopener">GitHub</a>
             </div>
         </div>
     """.trimIndent()
@@ -761,6 +846,7 @@ private fun bindTopBar() {
         })
     }
     document.getElementById("btn-refresh")?.addEventListener("click", { loadAllData() })
+    document.getElementById("btn-sync-offline")?.addEventListener("click", { flushOfflineQueue() })
     document.getElementById("btn-signout")?.addEventListener("click", {
         authToken = ""; profile = null; receipts = emptyArray()
         localStorage.removeItem(TOKEN_KEY); localStorage.removeItem(PROFILE_KEY)
@@ -938,6 +1024,27 @@ private fun bindReceiptModal() {
             loadAllData()
         }.catch { err: Throwable -> errorBanner = err.message; render() }
     })
+    fun promote(target: String) {
+        val r = selectedReceipt ?: return
+        val remoteName = r.frappeSync?.remoteName as? String ?: return
+        apiCall("POST", "/api/method/fi.api.promote_receipt", json("name" to remoteName, "target_doctype" to target))
+            .then<Unit> { res: dynamic ->
+                if (res?.promoted == true) {
+                    statusBanner = "Linked to ${res.linkedDoctype}: ${res.linkedName}"
+                    selectedReceipt = null
+                    loadAllData()
+                } else {
+                    val csv = res?.csv as? String ?: ""
+                    if (csv.isNotEmpty()) {
+                        downloadTextFile("fi-${remoteName}-${target.lowercase().replace(" ", "-")}.csv", csv)
+                    }
+                    statusBanner = (res?.message as? String) ?: "Downloaded ERPNext import CSV."
+                    render()
+                }
+            }.catch { err: Throwable -> errorBanner = err.message; render() }
+    }
+    document.getElementById("btn-promote-pi")?.addEventListener("click", { promote("Purchase Invoice") })
+    document.getElementById("btn-promote-ec")?.addEventListener("click", { promote("Expense Claim") })
 }
 
 private fun bindInsights() {
@@ -958,6 +1065,13 @@ private fun bindInsights() {
                 profile = me; localStorage.setItem(PROFILE_KEY, JSON.stringify(me))
                 statusBanner = "Budget updated."; render()
             }.catch { err: Throwable -> errorBanner = err.message; render() }
+    })
+    document.getElementById("btn-export-erpnext")?.addEventListener("click", {
+        val rows = receipts.map { toSharedInput(it) }.filter { it.currency.equals(activeCurrency, true) }
+        val csv = FiSharedAccounting.buildErpNextCsv(rows, "Purchase Invoice")
+        downloadTextFile("fi-erpnext-purchase-invoices-${activeCurrency.lowercase()}.csv", csv)
+        statusBanner = "Downloaded ERPNext Purchase Invoice bundle (${rows.size} rows)."
+        render()
     })
     document.getElementById("btn-export-csv")?.addEventListener("click", {
         val header = "date,merchant,category,scope,status,currency,tax,total\n"
@@ -1021,46 +1135,6 @@ private fun bindSettings() {
             .then<Unit> { res: dynamic -> inviteLinkResult = res; statusBanner = "Invite created."; render() }
             .catch { err: Throwable -> errorBanner = err.message; render() }
     })
-}
-
-private data class WebRecurringBill(
-    val merchant: String,
-    val category: String,
-    val currency: String,
-    val averageAmount: Double,
-    val occurrences: Int,
-    val cadenceDays: Int
-)
-
-private fun detectRecurringBillsWeb(currency: String): List<WebRecurringBill> {
-    val target = currency.uppercase()
-    data class Entry(val dayIso: String, val ms: Double, val total: Double, val category: String)
-    val buckets = mutableMapOf<String, Pair<String, MutableList<Entry>>>()
-    for (r in receipts) {
-        val cur = ((r.currency as? String) ?: "ZMW").uppercase()
-        if (cur != target) continue
-        val merch = ((r.merchant as? String) ?: "").trim()
-        val tot = (r.total as? Number)?.toDouble() ?: 0.0
-        val day = ((r.transactionDate as? String) ?: "").take(10)
-        if (merch.isEmpty() || tot <= 0 || day.length < 10) continue
-        val ms = Date.parse("${day}T12:00:00Z")
-        if (ms.isNaN()) continue
-        val norm = merch.lowercase().replace(Regex("\\s+"), " ")
-        val cat = ((r.category as? String) ?: "Uncategorized")
-        buckets.getOrPut(norm) { merch to mutableListOf() }.second.add(Entry(day, ms, tot, cat))
-    }
-    val out = mutableListOf<WebRecurringBill>()
-    for ((_, pair) in buckets) {
-        val entries = pair.second.sortedBy { it.ms }
-        val months = entries.map { it.dayIso.take(7) }.toSet()
-        if (months.size < 2) continue
-        val avg = entries.map { it.total }.average()
-        if (avg <= 0 || entries.any { kotlin.math.abs(it.total - avg) / avg > 0.15 }) continue
-        val diffs = (1 until entries.size).map { maxOf(1.0, (entries[it].ms - entries[it - 1].ms) / 86_400_000.0) }
-        val cadence = if (diffs.isEmpty()) 30 else diffs.average().toInt()
-        out.add(WebRecurringBill(pair.first, entries.last().category, target, avg, entries.size, cadence))
-    }
-    return out.sortedWith(compareByDescending<WebRecurringBill> { it.occurrences }.thenByDescending { it.averageAmount })
 }
 
 private fun existingShaSet(): Set<String> =
@@ -1144,27 +1218,41 @@ private fun uploadFilesSequentially(queue: List<Pair<File, String>>, idx: Int, t
         if (b64.isEmpty()) {
             uploadFilesSequentially(queue, idx + 1, total)
         } else {
-            val payload = json(
-                "documentType" to "receipt",
-                "scope" to (profile?.default_scope ?: "business"),
-                "status" to "ready_for_ai",
-                "currency" to (profile?.default_currency ?: "ZMW"),
-                "category" to "Uncategorized",
-                "asset" to json(
-                    "filename" to file.name,
-                    "mimeType" to file.type,
-                    "originalBytes" to file.size,
-                    "compressedBytes" to file.size,
-                    "filter" to "original",
-                    "sha256" to sha
-                )
-            )
-            apiCall("POST", "/api/method/fi.api.upload_receipt", json("payload" to payload, "image_base64" to b64, "device" to "Fi Web"))
-                .then<Unit> { _: dynamic -> uploadFilesSequentially(queue, idx + 1, total) }
-                .catch { err: Throwable ->
-                    errorBanner = "Failed ${file.name}: ${err.message}"
+            val scopeStr = (profile?.default_scope as? String) ?: "business"
+            val curStr = (profile?.default_currency as? String) ?: "ZMW"
+            val online = js("navigator.onLine") as Boolean
+            if (!online) {
+                OfflineQueue.enqueue(file.name, file.type, file.size.toInt(), b64, sha, scopeStr, curStr).then<Unit> {
+                    offlineQueueCount++
+                    statusBanner = "Offline — queued ${file.name} locally."
                     uploadFilesSequentially(queue, idx + 1, total)
                 }
+            } else {
+                val payload = json(
+                    "documentType" to "receipt",
+                    "scope" to scopeStr,
+                    "status" to "ready_for_ai",
+                    "currency" to curStr,
+                    "category" to "Uncategorized",
+                    "asset" to json(
+                        "filename" to file.name,
+                        "mimeType" to file.type,
+                        "originalBytes" to file.size,
+                        "compressedBytes" to file.size,
+                        "filter" to "original",
+                        "sha256" to sha
+                    )
+                )
+                apiCall("POST", "/api/method/fi.api.upload_receipt", json("payload" to payload, "image_base64" to b64, "device" to "Fi Web"))
+                    .then<Unit> { _: dynamic -> uploadFilesSequentially(queue, idx + 1, total) }
+                    .catch { _: Throwable ->
+                        OfflineQueue.enqueue(file.name, file.type, file.size.toInt(), b64, sha, scopeStr, curStr).then<Unit> {
+                            offlineQueueCount++
+                            statusBanner = "Connection lost — queued ${file.name} offline."
+                            uploadFilesSequentially(queue, idx + 1, total)
+                        }
+                    }
+            }
         }
         Unit
     }

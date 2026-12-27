@@ -99,6 +99,9 @@ class _MockFrappeHandler(BaseHTTPRequestHandler):
                 rec["imageBase64"] = TINY_JPEG_B64
             self._send(200, {"message": rec})
             return
+        if self.path.startswith("/api/method/fi.api.export_accounting_bundle"):
+            self._send(200, {"message": {"targetDoctype": "Purchase Invoice", "count": len(self.store), "csv": "fi_receipt,supplier,posting_date\nFI-1,Blue Bottle,2026-12-21\n"}})
+            return
         self._send(404, {"message": "Not found"})
 
     def do_POST(self) -> None:
@@ -140,6 +143,12 @@ class _MockFrappeHandler(BaseHTTPRequestHandler):
             payload["imageUrl"] = f"http://127.0.0.1/private/files/{remote_name}.jpg"
             self.store[remote_name] = payload
             self._send(200, {"message": payload})
+            return
+
+        if self.path.startswith("/api/method/fi.api.promote_receipt"):
+            name = body.get("name")
+            target = body.get("target_doctype") or "Purchase Invoice"
+            self._send(200, {"message": {"promoted": False, "erpnext_installed": False, "targetDoctype": target, "csv": f"fi_receipt,supplier\n{name},Blue Bottle\n"}})
             return
 
         self._send(404, {"message": "Not found"})
@@ -279,10 +288,12 @@ class FiMCPServerTests(unittest.TestCase):
         # 1. initialize
         self.assertEqual(responses[0]["result"]["serverInfo"]["name"], "fi-receipts")
 
-        # 2. tools/list has all 8 tools
+        # 2. tools/list has all 10 tools
         tool_names = [t["name"] for t in responses[1]["result"]["tools"]]
-        self.assertEqual(len(tool_names), 8)
+        self.assertEqual(len(tool_names), 10)
         self.assertIn("fi_price_comparison", tool_names)
+        self.assertIn("fi_promote_receipt", tool_names)
+        self.assertIn("fi_export_accounting_bundle", tool_names)
 
         # 3. fi_status authenticated via username/password login exchange
         status_obj = json.loads(responses[2]["result"]["content"][0]["text"])
@@ -412,6 +423,20 @@ class FiMCPServerTests(unittest.TestCase):
         finally:
             _MockFrappeHandler.store.pop("FI-RCPT-2026-00101", None)
             _MockFrappeHandler.store.pop("FI-RCPT-2026-00102", None)
+
+    def test_accounting_promotion_and_bundle(self) -> None:
+        responses = self._run_rpc(
+            [
+                {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05"}},
+                {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "fi_promote_receipt", "arguments": {"name": "FI-RCPT-2026-00001", "target_doctype": "Purchase Invoice"}}},
+                {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "fi_export_accounting_bundle", "arguments": {"target_doctype": "Purchase Invoice"}}},
+            ]
+        )
+        promoted = json.loads(responses[1]["result"]["content"][0]["text"])
+        self.assertEqual(promoted["targetDoctype"], "Purchase Invoice")
+        self.assertIn("csv", promoted)
+        bundle = json.loads(responses[2]["result"]["content"][0]["text"])
+        self.assertIn("fi_receipt,supplier", bundle["csv"])
 
 
 if __name__ == "__main__":

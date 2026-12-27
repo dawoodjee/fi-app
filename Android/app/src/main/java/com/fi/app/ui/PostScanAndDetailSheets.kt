@@ -550,6 +550,19 @@ fun ReceiptDetailPane(
             }
         }
 
+        // Linked ERPNext badge (when promoted)
+        if (receipt.frappeSync.isPromoted) {
+            Surface(shape = RoundedCornerShape(10.dp), color = FiPalette.green.copy(alpha = 0.12f)) {
+                Text(
+                    "Linked: ${receipt.frappeSync.linkedDoctype} · ${receipt.frappeSync.linkedName}",
+                    color = FiPalette.green,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                )
+            }
+        }
+
         // Actions row
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
             OutlinedButton(onClick = { showEdit = true }, modifier = Modifier.weight(1f)) {

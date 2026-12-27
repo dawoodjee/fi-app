@@ -1,4 +1,4 @@
-package com.fi.web
+package com.fi.shared
 
 /**
  * Pure-Kotlin ISO/IEC 18004 QR Code encoder (Byte mode, ECC Level L, versions 1..6, up to 134 UTF-8 bytes)

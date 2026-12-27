@@ -13,13 +13,9 @@
 - **`0.3.0`** — 100% pure-Kotlin Android with iPad UX parity, non-jamming single-flight sync queue, handwritten ink-preserving pipeline, uncertainty flags + learned `VendorRule` training data, monthly budgets & photo price comparison, Pilot → Go Live company lifecycle, custom categories, About credits, **`fi.bantoo.app` landing page + Kotlin/JS management web app**.
 - **`0.3.1`** — Minimal UI polish, generous whitespace, interactive tooltips, editable line items, Wi-Fi Android install script.
 - **`0.4.0`** — Removed redundant second splash screen; duplicate-receipt detection (`SHA-256` + merchant/date/total ±1%) on backend, Apple, Android & Web; budget pace warnings & recurring bill detection across all clients + MCP; multi-page scan review/reorder/stitching on Apple & Android; inline pure-Kotlin QR code SVG + drag-and-drop batch upload on `/manage`.
+- **`0.5.0`** — **Kotlin Multiplatform** shared core (`SharedKotlin/`) powering both Android and Web (`kotlin("multiplatform")`), offline-first `/manage` Web app with **Service Worker + IndexedDB** upload queue, and **ERPNext / Frappe accounting promotion** (`Purchase Invoice` / `Expense Claim` + ERPNext-ready CSV export bundles) across Frappe, MCP, Web, Apple, and Android.
 
 ## Planned Iterations
-
-### `0.5.0` — Kotlin Multiplatform Core & Offline-First Web
-- Share `FiModels`, `FiQuickParser`, and `FiAnalytics` between **Android** and **Web (`Kotlin/JS`)** via **Kotlin Multiplatform** (removing any duplicated logic between `Android/` and `Web/`).
-- Optional Service Worker + IndexedDB offline queue on `/manage` so the Web app works smoothly on flaky connections.
-- Export accounting-ready bundles (ERPNext/Frappe **Expense Claim** & **Purchase Invoice** promotion directly from verified `Fi Receipt` records).
 
 ### `0.6.0` — Team Workflows, Approvals & Audit Trail
 - Lightweight approval flow (`Pending Review → Approved → Reimbursed`) with `Accounts Manager` / `System Manager` batch actions on iPad, Android, and Web.

@@ -10,6 +10,8 @@ import com.fi.app.model.ReceiptCategories
 import com.fi.app.model.ReceiptRecord
 import com.fi.app.model.ReceiptStatus
 import com.fi.app.model.VendorRule
+import com.fi.shared.FiSharedAnalytics
+import com.fi.shared.SharedReceiptInput
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.LocalDate
@@ -678,30 +680,34 @@ object FiAnalytics {
         imageSha256: String? = null,
         existing: List<ReceiptRecord>
     ): DuplicateMatch? {
-        val digest = (imageSha256 ?: candidate.asset?.sha256).orEmpty().trim().lowercase(Locale.ROOT)
-        if (digest.isNotEmpty()) {
-            val hit = existing.firstOrNull {
-                it.id != candidate.id && it.asset?.sha256?.trim()?.lowercase(Locale.ROOT) == digest
-            }
-            if (hit != null) {
-                return DuplicateMatch(hit.id, hit.displayTitle, hit.total, hit.transactionDate, "Same photo")
-            }
+        val candInput = SharedReceiptInput(
+            id = candidate.id,
+            merchant = candidate.merchant,
+            category = candidate.category,
+            currency = candidate.currency,
+            scope = candidate.scope.rawValue,
+            total = candidate.total,
+            taxAmount = candidate.taxAmount,
+            dateIso = candidate.transactionDate,
+            sha256 = imageSha256 ?: candidate.asset?.sha256,
+            remoteName = candidate.frappeSync.remoteName
+        )
+        val existingInputs = existing.map {
+            SharedReceiptInput(
+                id = it.id,
+                merchant = it.merchant,
+                category = it.category,
+                currency = it.currency,
+                scope = it.scope.rawValue,
+                total = it.total,
+                taxAmount = it.taxAmount,
+                dateIso = it.transactionDate,
+                sha256 = it.asset?.sha256,
+                remoteName = it.frappeSync.remoteName
+            )
         }
-        val normMerchant = normalizeItemName(candidate.merchant)
-        val candTotal = candidate.total ?: return null
-        if (normMerchant.isEmpty() || candTotal <= 0) return null
-        val candDay = candidate.transactionDate.take(10)
-        val tolerance = maxOf(0.01, candTotal * 0.01)
-
-        val hit = existing.firstOrNull { other ->
-            val otherTotal = other.total ?: return@firstOrNull false
-            other.id != candidate.id &&
-                otherTotal > 0 &&
-                normalizeItemName(other.merchant) == normMerchant &&
-                other.transactionDate.take(10) == candDay &&
-                abs(otherTotal - candTotal) <= tolerance
-        } ?: return null
-        return DuplicateMatch(hit.id, hit.displayTitle, hit.total, hit.transactionDate, "Same merchant, date & total")
+        val hit = FiSharedAnalytics.findDuplicate(candInput, existingInputs) ?: return null
+        return DuplicateMatch(hit.existingReceiptId, hit.merchant, hit.total, hit.dateIso, hit.reason)
     }
 
     fun evaluateBudget(
@@ -719,86 +725,47 @@ object FiAnalytics {
         val spentMap = summary.categoryTotals.associate { it.category.lowercase(Locale.ROOT) to it.amount }
         val catStatuses = activeCats.map { (cat, limit) ->
             val spent = spentMap[cat.lowercase(Locale.ROOT)] ?: 0.0
-            val proj = if (dayOfMonth >= 3) (spent / dayOfMonth.toDouble()) * daysInMonth.toDouble() else 0.0
-            val isPace = dayOfMonth >= 3 && spent <= limit && proj > limit
-            val msg = if (isPace) "At this pace, $cat hits ${FiFormat.money(round(proj), summary.currency)}" else null
-            CategoryBudgetStatus(cat, limit, spent, round2(proj), isPace, msg)
+            val pace = FiSharedAnalytics.computeBudgetPace(spent, limit, dayOfMonth, daysInMonth, summary.currency, cat)
+            CategoryBudgetStatus(cat, limit, spent, pace.projectedMonthEnd, pace.isPaceWarning, pace.paceMessage)
         }.sortedByDescending { it.usageRatio }
 
-        val totalProj = if (budget.monthlyLimit > 0 && dayOfMonth >= 3) {
-            (summary.totalSpend / dayOfMonth.toDouble()) * daysInMonth.toDouble()
-        } else 0.0
-        val isTotalPace = budget.monthlyLimit > 0 && dayOfMonth >= 3 && summary.totalSpend <= budget.monthlyLimit && totalProj > budget.monthlyLimit
-        val totalMsg = if (isTotalPace) "At this pace, total hits ${FiFormat.money(round(totalProj), summary.currency)} by month end" else null
-
+        val totalPace = FiSharedAnalytics.computeBudgetPace(summary.totalSpend, budget.monthlyLimit, dayOfMonth, daysInMonth, summary.currency, "total")
         return BudgetStatus(
             currency = summary.currency,
             monthlyLimit = budget.monthlyLimit,
             spent = summary.totalSpend,
             categoryStatuses = catStatuses,
-            projectedMonthEnd = round2(totalProj),
-            isPaceWarning = isTotalPace,
-            paceMessage = totalMsg
+            projectedMonthEnd = totalPace.projectedMonthEnd,
+            isPaceWarning = totalPace.isPaceWarning,
+            paceMessage = totalPace.paceMessage
         )
     }
 
     fun detectRecurringBills(
         receipts: List<ReceiptRecord>,
         currency: String? = null
-    ): List<RecurringBill> {
-        val targetCur = currency?.trim()?.uppercase(Locale.ROOT)?.takeIf { it.isNotEmpty() && it != "ALL" }
-        data class Entry(val date: LocalDate, val total: Double, val category: String)
-        val buckets = mutableMapOf<String, Pair<String, MutableList<Entry>>>()
-
-        for (r in receipts) {
-            val tot = r.total ?: continue
-            if (tot <= 0) continue
-            val merch = r.merchant.trim()
-            val norm = normalizeItemName(merch)
-            if (norm.isEmpty()) continue
-            val cur = normalizedCurrency(r.currency)
-            if (targetCur != null && cur != targetCur) continue
-            val date = try {
-                LocalDate.parse(r.transactionDate.take(10))
-            } catch (_: Throwable) { continue }
-            buckets.getOrPut("$cur|$norm") { merch to mutableListOf() }.second.add(Entry(date, tot, r.category))
-        }
-
-        val out = mutableListOf<RecurringBill>()
-        for ((key, pair) in buckets) {
-            val cur = key.substringBefore('|')
-            val entries = pair.second.sortedBy { it.date }
-            val distinctMonths = entries.map { it.date.year * 100 + it.date.monthValue }.toSet()
-            if (distinctMonths.size < 2) continue
-            val avg = entries.map { it.total }.average()
-            if (avg <= 0 || entries.any { abs(it.total - avg) / avg > 0.15 }) continue
-            val diffs = (1 until entries.size).map {
-                maxOf(1L, java.time.temporal.ChronoUnit.DAYS.between(entries[it - 1].date, entries[it].date))
-            }
-            val cadence = if (diffs.isEmpty()) 30 else round(diffs.average()).toInt()
-            val last = entries.last()
-            val nextDate = last.date.plusDays(cadence.toLong())
-            out.add(
-                RecurringBill(
-                    merchant = pair.first,
-                    category = last.category,
-                    currency = cur,
-                    averageAmount = round2(avg),
-                    occurrences = entries.size,
-                    lastDateIso = last.date.toString(),
-                    cadenceDays = cadence,
-                    nextExpectedDateIso = nextDate.toString()
+    ): List<RecurringBill> =
+        FiSharedAnalytics.detectRecurringBills(
+            receipts.map {
+                SharedReceiptInput(
+                    id = it.id,
+                    merchant = it.merchant,
+                    category = it.category,
+                    currency = it.currency,
+                    scope = it.scope.rawValue,
+                    total = it.total,
+                    taxAmount = it.taxAmount,
+                    dateIso = it.transactionDate,
+                    sha256 = it.asset?.sha256,
+                    remoteName = it.frappeSync.remoteName
                 )
-            )
+            },
+            currency
+        ).map {
+            RecurringBill(it.merchant, it.category, it.currency, it.averageAmount, it.occurrences, it.lastDateIso, it.cadenceDays, it.nextExpectedDateIso)
         }
-        return out.sortedWith(compareByDescending<RecurringBill> { it.occurrences }.thenByDescending { it.averageAmount })
-    }
 
-    fun normalizeItemName(raw: String): String =
-        raw.lowercase(Locale.ROOT)
-            .split(Regex("[^a-z0-9]+"))
-            .filter { it.isNotEmpty() }
-            .joinToString(" ")
+    fun normalizeItemName(raw: String): String = FiSharedAnalytics.normalizeName(raw)
 
     fun buildPriceCatalog(
         receipts: List<ReceiptRecord>,

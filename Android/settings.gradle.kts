@@ -13,4 +13,5 @@ dependencyResolutionManagement {
     }
 }
 rootProject.name = "FiAndroid"
+includeBuild("../SharedKotlin")
 include(":app")

@@ -1,0 +1,289 @@
+package com.fi.shared
+
+import kotlin.math.abs
+import kotlin.math.round
+
+/**
+ * Pure Kotlin Multiplatform core shared by Android (`JVM`) and Management Web App (`Kotlin/JS`).
+ * Zero platform-specific dependencies (`java.time`, `org.json`, DOM, etc.).
+ */
+object FiSharedInfo {
+    const val MINOR = 5
+    const val IMPROVEMENT = 0
+    const val DEBUG = 0
+    val VERSION: String = if (DEBUG > 0) "0.$MINOR.$IMPROVEMENT.$DEBUG" else "0.$MINOR.$IMPROVEMENT"
+    const val AUTHOR_NAME = "Adam Dawoodjee"
+    const val AUTHOR_DOMAIN = "adam.dawoodjee.com"
+    const val AUTHOR_URL = "https://adam.dawoodjee.com"
+    const val GITHUB_URL = "https://github.com/dawoodjee/fi-app"
+    const val LANDING_URL = "/"
+}
+
+object FiSharedFormat {
+    fun currencySymbol(currency: String): String = when (currency.trim().uppercase()) {
+        "ZMW" -> "K"
+        "USD" -> "$"
+        "ZAR" -> "R"
+        "EUR" -> "€"
+        "GBP" -> "£"
+        else -> currency.trim().uppercase().ifEmpty { "$" } + " "
+    }
+
+    fun money(amount: Double, currency: String = "ZMW"): String {
+        val sym = currencySymbol(currency)
+        val sign = if (amount < 0) "-" else ""
+        val absVal = abs(amount)
+        val roundedCents = round(absVal * 100.0).toLong()
+        val whole = roundedCents / 100L
+        val cents = (roundedCents % 100L).toString().padStart(2, '0')
+        val wholeStr = whole.toString().reversed().chunked(3).joinToString(",").reversed()
+        return "$sign$sym$wholeStr.$cents"
+    }
+}
+
+data class SharedReceiptInput(
+    val id: String,
+    val merchant: String,
+    val category: String,
+    val currency: String,
+    val scope: String,
+    val total: Double?,
+    val taxAmount: Double? = null,
+    val dateIso: String,
+    val sha256: String? = null,
+    val remoteName: String? = null
+)
+
+data class SharedDuplicateMatch(
+    val existingReceiptId: String,
+    val merchant: String,
+    val total: Double?,
+    val dateIso: String,
+    val reason: String
+)
+
+data class SharedPaceProjection(
+    val projectedMonthEnd: Double,
+    val isPaceWarning: Boolean,
+    val paceMessage: String?
+)
+
+data class SharedRecurringBill(
+    val merchant: String,
+    val category: String,
+    val currency: String,
+    val averageAmount: Double,
+    val occurrences: Int,
+    val lastDateIso: String,
+    val cadenceDays: Int,
+    val nextExpectedDateIso: String
+)
+
+object FiSharedAnalytics {
+    fun normalizeName(raw: String): String =
+        raw.lowercase()
+            .split(Regex("[^a-z0-9]+"))
+            .filter { it.isNotEmpty() }
+            .joinToString(" ")
+
+    fun normalizedCurrency(raw: String?): String =
+        raw?.trim()?.uppercase()?.ifEmpty { "ZMW" } ?: "ZMW"
+
+    fun findDuplicate(
+        candidate: SharedReceiptInput,
+        existing: List<SharedReceiptInput>
+    ): SharedDuplicateMatch? {
+        val digest = candidate.sha256.orEmpty().trim().lowercase()
+        if (digest.isNotEmpty()) {
+            val hit = existing.firstOrNull {
+                it.id != candidate.id && it.sha256.orEmpty().trim().lowercase() == digest
+            }
+            if (hit != null) {
+                return SharedDuplicateMatch(hit.id, hit.merchant.ifBlank { "Receipt" }, hit.total, hit.dateIso, "Same photo")
+            }
+        }
+
+        val normMerchant = normalizeName(candidate.merchant)
+        val candTotal = candidate.total ?: return null
+        if (normMerchant.isEmpty() || candTotal <= 0.0) return null
+        val candDay = candidate.dateIso.take(10)
+        val tolerance = maxOf(0.01, candTotal * 0.01)
+
+        val hit = existing.firstOrNull { other ->
+            val otherTotal = other.total ?: return@firstOrNull false
+            other.id != candidate.id &&
+                otherTotal > 0.0 &&
+                normalizeName(other.merchant) == normMerchant &&
+                other.dateIso.take(10) == candDay &&
+                abs(otherTotal - candTotal) <= tolerance
+        } ?: return null
+
+        return SharedDuplicateMatch(
+            existingReceiptId = hit.id,
+            merchant = hit.merchant.ifBlank { "Receipt" },
+            total = hit.total,
+            dateIso = hit.dateIso,
+            reason = "Same merchant, date & total"
+        )
+    }
+
+    fun computeBudgetPace(
+        spent: Double,
+        limit: Double,
+        dayOfMonth: Int,
+        daysInMonth: Int,
+        currency: String,
+        label: String = "total"
+    ): SharedPaceProjection {
+        val safeDay = maxOf(1, dayOfMonth)
+        if (limit <= 0.0 || safeDay < 3) {
+            return SharedPaceProjection(0.0, false, null)
+        }
+        val projected = (spent / safeDay.toDouble()) * maxOf(28, daysInMonth).toDouble()
+        val isWarning = spent <= limit && projected > limit
+        val roundedProj = round(projected * 100.0) / 100.0
+        val msg = if (isWarning) {
+            val suffix = if (label == "total") " by month end" else ""
+            "At this pace, $label hits ${FiSharedFormat.money(round(projected), currency)}$suffix"
+        } else null
+        return SharedPaceProjection(roundedProj, isWarning, msg)
+    }
+
+    fun detectRecurringBills(
+        receipts: List<SharedReceiptInput>,
+        currency: String? = null
+    ): List<SharedRecurringBill> {
+        val targetCur = currency?.trim()?.uppercase()?.takeIf { it.isNotEmpty() && it != "ALL" }
+        data class Entry(val epochDay: Long, val dayIso: String, val total: Double, val category: String)
+        val buckets = mutableMapOf<String, Pair<String, MutableList<Entry>>>()
+
+        for (r in receipts) {
+            val tot = r.total ?: continue
+            if (tot <= 0.0) continue
+            val merch = r.merchant.trim()
+            val norm = normalizeName(merch)
+            if (norm.isEmpty()) continue
+            val cur = normalizedCurrency(r.currency)
+            if (targetCur != null && cur != targetCur) continue
+            val dayIso = r.dateIso.take(10)
+            val epoch = parseIsoDateToEpochDay(dayIso) ?: continue
+            buckets.getOrPut("$cur|$norm") { merch to mutableListOf() }
+                .second.add(Entry(epoch, dayIso, tot, r.category.ifBlank { "Uncategorized" }))
+        }
+
+        val out = mutableListOf<SharedRecurringBill>()
+        for ((key, pair) in buckets) {
+            val cur = key.substringBefore('|')
+            val entries = pair.second.sortedBy { it.epochDay }
+            val distinctMonths = entries.map { it.dayIso.take(7) }.toSet()
+            if (distinctMonths.size < 2) continue
+            val avg = entries.map { it.total }.average()
+            if (avg <= 0.0 || entries.any { abs(it.total - avg) / avg > 0.15 }) continue
+            val diffs = (1 until entries.size).map { maxOf(1L, entries[it].epochDay - entries[it - 1].epochDay) }
+            val cadence = if (diffs.isEmpty()) 30 else round(diffs.average()).toInt()
+            val last = entries.last()
+            out.add(
+                SharedRecurringBill(
+                    merchant = pair.first,
+                    category = last.category,
+                    currency = cur,
+                    averageAmount = round(avg * 100.0) / 100.0,
+                    occurrences = entries.size,
+                    lastDateIso = last.dayIso,
+                    cadenceDays = cadence,
+                    nextExpectedDateIso = epochDayToIsoDate(last.epochDay + cadence.toLong())
+                )
+            )
+        }
+        return out.sortedWith(compareByDescending<SharedRecurringBill> { it.occurrences }.thenByDescending { it.averageAmount })
+    }
+
+    /** Howard Hinnant's civil-from-days / days-from-civil pure math (zero java.time dependency). */
+    internal fun parseIsoDateToEpochDay(iso: String): Long? {
+        if (iso.length < 10 || iso[4] != '-' || iso[7] != '-') return null
+        val y = iso.substring(0, 4).toLongOrNull() ?: return null
+        val m = iso.substring(5, 7).toLongOrNull() ?: return null
+        val d = iso.substring(8, 10).toLongOrNull() ?: return null
+        if (m !in 1..12 || d !in 1..31) return null
+        val adjY = if (m <= 2) y - 1 else y
+        val era = (if (adjY >= 0) adjY else adjY - 399) / 400
+        val yoe = adjY - era * 400
+        val mp = m + if (m > 2) -3 else 9
+        val doy = (153 * mp + 2) / 5 + d - 1
+        val doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+        return era * 146097 + doe - 719468
+    }
+
+    internal fun epochDayToIsoDate(zIn: Long): String {
+        val z = zIn + 719468
+        val era = (if (z >= 0) z else z - 146096) / 146097
+        val doe = z - era * 146097
+        val yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+        var y = yoe + era * 400
+        val doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+        val mp = (5 * doy + 2) / 153
+        val d = doy - (153 * mp + 2) / 5 + 1
+        val m = mp + if (mp < 10) 3 else -9
+        if (m <= 2) y += 1
+        return "${y.toString().padStart(4, '0')}-${m.toString().padStart(2, '0')}-${d.toString().padStart(2, '0')}"
+    }
+}
+
+object FiSharedAccounting {
+    /**
+     * Generates an ERPNext Data Import-compatible CSV bundle for `Purchase Invoice` or `Expense Claim`.
+     */
+    fun buildErpNextCsv(
+        rows: List<SharedReceiptInput>,
+        targetDoctype: String = "Purchase Invoice"
+    ): String {
+        val isExpenseClaim = targetDoctype.equals("Expense Claim", ignoreCase = true)
+        val sb = StringBuilder()
+        if (isExpenseClaim) {
+            sb.append("fi_receipt,posting_date,expense_type,description,amount,currency,sanctioned_amount,merchant\n")
+            for (r in rows) {
+                val amt = r.total ?: 0.0
+                val fields = listOf(
+                    r.remoteName ?: r.id,
+                    r.dateIso.take(10),
+                    r.category.ifBlank { "Uncategorized" },
+                    "${r.merchant.ifBlank { "Expense" }} (${r.category})",
+                    format2(amt),
+                    FiSharedAnalytics.normalizedCurrency(r.currency),
+                    format2(amt),
+                    r.merchant
+                )
+                sb.append(fields.joinToString(",") { escCsv(it) }).append('\n')
+            }
+        } else {
+            sb.append("fi_receipt,supplier,posting_date,bill_no,currency,expense_category,tax_amount,grand_total,scope\n")
+            for (r in rows) {
+                val fields = listOf(
+                    r.remoteName ?: r.id,
+                    r.merchant.ifBlank { "Unknown Supplier" },
+                    r.dateIso.take(10),
+                    r.remoteName ?: r.id.take(12),
+                    FiSharedAnalytics.normalizedCurrency(r.currency),
+                    r.category.ifBlank { "Uncategorized" },
+                    format2(r.taxAmount ?: 0.0),
+                    format2(r.total ?: 0.0),
+                    r.scope
+                )
+                sb.append(fields.joinToString(",") { escCsv(it) }).append('\n')
+            }
+        }
+        return sb.toString()
+    }
+
+    private fun format2(v: Double): String {
+        val cents = round(v * 100.0).toLong()
+        val sign = if (cents < 0) "-" else ""
+        val absCents = abs(cents)
+        return "$sign${absCents / 100}.${(absCents % 100).toString().padStart(2, '0')}"
+    }
+
+    private fun escCsv(s: String): String =
+        if (s.contains(',') || s.contains('"') || s.contains('\n') || s.contains('\r')) {
+            "\"${s.replace("\"", "\"\"")}\""
+        } else s
+}

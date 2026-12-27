@@ -166,6 +166,14 @@ struct ReceiptDetailView: View {
                             .padding(.vertical, 2)
                             .background(Color.indigo.opacity(0.10), in: Capsule())
                     }
+                    if let ldt = receipt.frappeSync.linkedDoctype, let lname = receipt.frappeSync.linkedName, !lname.isEmpty {
+                        Label("\(ldt) · \(lname)", systemImage: "checkmark.seal.fill")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.green)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(Color.green.opacity(0.10), in: Capsule())
+                    }
                     if receipt.needsReview {
                         Button {
                             showEditSheet = true

@@ -38,7 +38,7 @@ from pathlib import Path
 from typing import Any
 
 SERVER_NAME = "fi-receipts"
-SERVER_VERSION = "0.4.0"
+SERVER_VERSION = "0.5.0"
 SUPPORTED_PROTOCOLS = ("2025-03-26", "2024-11-05")
 DEFAULT_SITE_URL = "https://fi.bantoo.app"
 CONFIG_PATH = Path.home() / ".config" / "fi" / "config.json"
@@ -297,6 +297,44 @@ class FiFrappeClient:
         res = self._request("POST", "/api/method/fi.api.record_correction", body=body)
         return res.get("message") or {}
 
+    def promote_receipt(
+        self,
+        name: str | None = None,
+        client_id: str | None = None,
+        target_doctype: str = "Purchase Invoice",
+        company: str | None = None,
+        employee: str | None = None,
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {"target_doctype": target_doctype}
+        if name:
+            body["name"] = name
+        if client_id:
+            body["client_id"] = client_id
+        if company:
+            body["company"] = company
+        if employee:
+            body["employee"] = employee
+        res = self._request("POST", "/api/method/fi.api.promote_receipt", body=body)
+        return res.get("message") or {}
+
+    def export_accounting_bundle(
+        self,
+        target_doctype: str = "Purchase Invoice",
+        scope: str = "business",
+        currency: str | None = None,
+        from_date: str | None = None,
+        to_date: str | None = None,
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {"target_doctype": target_doctype, "scope": scope}
+        if currency:
+            params["currency"] = currency
+        if from_date:
+            params["from_date"] = from_date
+        if to_date:
+            params["to_date"] = to_date
+        res = self._request("GET", "/api/method/fi.api.export_accounting_bundle", params=params)
+        return res.get("message") or {}
+
     def upload_local_file(
         self,
         file_path: Path,
@@ -520,6 +558,39 @@ TOOLS: list[dict[str, Any]] = [
             "additionalProperties": False,
         },
     },
+    {
+        "name": "fi_promote_receipt",
+        "description": (
+            "Promote a verified Fi Receipt into an ERPNext Purchase Invoice or Expense Claim "
+            "(or return an ERPNext Data Import-ready CSV bundle when ERPNext/HRMS is not installed)."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "description": "Frappe Fi Receipt name."},
+                "client_id": {"type": "string", "description": "Client UUID alternative to name."},
+                "target_doctype": {"type": "string", "enum": ["Purchase Invoice", "Expense Claim"]},
+                "company": {"type": "string"},
+                "employee": {"type": "string"},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "fi_export_accounting_bundle",
+        "description": "Export Fi Receipts as an ERPNext Data Import-ready CSV bundle for Purchase Invoice or Expense Claim.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "target_doctype": {"type": "string", "enum": ["Purchase Invoice", "Expense Claim"]},
+                "scope": {"type": "string", "enum": ["all", "business", "personal"]},
+                "currency": {"type": "string"},
+                "from_date": {"type": "string"},
+                "to_date": {"type": "string"},
+            },
+            "additionalProperties": False,
+        },
+    },
 ]
 
 PROMPTS: list[dict[str, Any]] = [
@@ -613,6 +684,10 @@ class FiMCPServer:
                 return self._tool_export_csv(args)
             if name == "fi_price_comparison":
                 return self._tool_price_comparison(args)
+            if name == "fi_promote_receipt":
+                return self._tool_promote_receipt(args)
+            if name == "fi_export_accounting_bundle":
+                return self._tool_export_accounting_bundle(args)
             return self._error_content(f"Unknown tool: {name}")
         except FrappeBackendError as err:
             return self._error_content(str(err))
@@ -975,6 +1050,30 @@ class FiMCPServer:
             limit=limit,
         )
         return self._text_content({"count": len(rows), "items": rows})
+
+    def _tool_promote_receipt(self, args: dict[str, Any]) -> dict[str, Any]:
+        name = args.get("name")
+        client_id = args.get("client_id")
+        if not name and not client_id:
+            return self._error_content("Provide either 'name' or 'client_id'.")
+        res = self.client.promote_receipt(
+            name=str(name) if name else None,
+            client_id=str(client_id) if client_id else None,
+            target_doctype=str(args.get("target_doctype") or "Purchase Invoice"),
+            company=str(args["company"]) if args.get("company") else None,
+            employee=str(args["employee"]) if args.get("employee") else None,
+        )
+        return self._text_content(res)
+
+    def _tool_export_accounting_bundle(self, args: dict[str, Any]) -> dict[str, Any]:
+        res = self.client.export_accounting_bundle(
+            target_doctype=str(args.get("target_doctype") or "Purchase Invoice"),
+            scope=str(args.get("scope") or "business"),
+            currency=str(args["currency"]) if args.get("currency") else None,
+            from_date=str(args["from_date"]) if args.get("from_date") else None,
+            to_date=str(args["to_date"]) if args.get("to_date") else None,
+        )
+        return self._text_content(res)
 
     def _tool_export_csv(self, args: dict[str, Any]) -> dict[str, Any]:
         items = self._filter_for_report(args)

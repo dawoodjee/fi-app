@@ -14,7 +14,7 @@ import java.util.UUID
  * Versioning format: `0.<minor>.<x>` for releases, `0.<minor>.<x>.<y>` only for debug versions (`y > 0`), no `v` prefix.
  */
 object FiAppInfo {
-    const val MINOR = 4
+    const val MINOR = 5
     const val IMPROVEMENT = 0
     const val DEBUG = 0
     val VERSION: String = if (DEBUG > 0) "0.$MINOR.$IMPROVEMENT.$DEBUG" else "0.$MINOR.$IMPROVEMENT"
@@ -205,14 +205,19 @@ data class ReceiptAsset(
 data class FrappeSyncMeta(
     val remoteDocType: String = "Fi Receipt",
     val remoteName: String? = null,
-    val syncedAt: String? = null
+    val syncedAt: String? = null,
+    val linkedDoctype: String? = null,
+    val linkedName: String? = null
 ) {
     val isSynced: Boolean get() = !remoteName.isNullOrBlank() && !syncedAt.isNullOrBlank()
+    val isPromoted: Boolean get() = !linkedDoctype.isNullOrBlank() && !linkedName.isNullOrBlank()
 
     fun toJson(): JSONObject = JSONObject().apply {
         put("remoteDocType", remoteDocType)
         if (!remoteName.isNullOrBlank()) put("remoteName", remoteName)
         if (!syncedAt.isNullOrBlank()) put("syncedAt", syncedAt)
+        if (!linkedDoctype.isNullOrBlank()) put("linkedDoctype", linkedDoctype)
+        if (!linkedName.isNullOrBlank()) put("linkedName", linkedName)
     }
 
     companion object {
@@ -221,7 +226,9 @@ data class FrappeSyncMeta(
             return FrappeSyncMeta(
                 remoteDocType = obj.optString("remoteDocType", "Fi Receipt"),
                 remoteName = obj.optString("remoteName").takeIf { it.isNotBlank() && it != "null" },
-                syncedAt = obj.optString("syncedAt").takeIf { it.isNotBlank() && it != "null" }
+                syncedAt = obj.optString("syncedAt").takeIf { it.isNotBlank() && it != "null" },
+                linkedDoctype = obj.optString("linkedDoctype").takeIf { it.isNotBlank() && it != "null" },
+                linkedName = obj.optString("linkedName").takeIf { it.isNotBlank() && it != "null" }
             )
         }
     }
