@@ -9,8 +9,10 @@ import android.graphics.ColorMatrixColorFilter
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Rect
+import android.graphics.pdf.PdfRenderer
 import android.media.ExifInterface
 import android.net.Uri
+import android.os.ParcelFileDescriptor
 import com.fi.app.core.RecognizedTextBox
 import com.fi.app.model.CompressionPreset
 import com.fi.app.model.ImageFilterMode
@@ -51,8 +53,103 @@ object ReceiptImagePrep {
         val didAutoCrop: Boolean,
         val isLikelyHandwritten: Boolean,
         val processingMs: Long,
-        val previewBitmap: Bitmap
+        val previewBitmap: Bitmap,
+        val isBlurry: Boolean = false,
+        val hasGlare: Boolean = false,
+        val qualityWarning: String? = null
     )
+
+    data class QualityAnalysis(
+        val sharpnessVariance: Double,
+        val glareRatio: Double,
+        val isBlurry: Boolean,
+        val hasGlare: Boolean,
+        val warning: String?
+    )
+
+    fun analyzeQuality(bitmap: Bitmap): QualityAnalysis {
+        val sample = Bitmap.createScaledBitmap(bitmap, 256, maxOf(1, (256.0 * bitmap.height / maxOf(1, bitmap.width)).roundToInt()), true)
+        val w = sample.width
+        val h = sample.height
+        val pixels = IntArray(w * h)
+        sample.getPixels(pixels, 0, w, 0, 0, w, h)
+        val luma = DoubleArray(w * h)
+        var glareCount = 0
+        for (i in pixels.indices) {
+            val p = pixels[i]
+            val r = (p shr 16) and 0xFF
+            val g = (p shr 8) and 0xFF
+            val b = p and 0xFF
+            val y = 0.299 * r + 0.587 * g + 0.114 * b
+            luma[i] = y
+            if (y > 248.0) glareCount++
+        }
+        var sum = 0.0
+        var sumSq = 0.0
+        var count = 0
+        for (y in 1 until h - 1) {
+            for (x in 1 until w - 1) {
+                val idx = y * w + x
+                val lap = 4.0 * luma[idx] - luma[idx - 1] - luma[idx + 1] - luma[idx - w] - luma[idx + w]
+                sum += lap
+                sumSq += lap * lap
+                count++
+            }
+        }
+        val mean = if (count > 0) sum / count else 0.0
+        val variance = if (count > 0) (sumSq / count) - (mean * mean) else 0.0
+        val glareRatio = glareCount.toDouble() / maxOf(1, pixels.size).toDouble()
+        val isBlurry = variance < 110.0
+        val hasGlare = glareRatio > 0.35
+        val warning = when {
+            isBlurry && hasGlare -> "Looks blurry with glare — hold steady and tilt away from light."
+            isBlurry -> "Shot looks slightly blurry — hold steady for sharper totals."
+            hasGlare -> "Bright glare detected — tilt slightly away from overhead light."
+            else -> null
+        }
+        return QualityAnalysis(variance, glareRatio, isBlurry, hasGlare, warning)
+    }
+
+    fun renderPdfToJpegBytes(context: Context, uri: Uri, maxPages: Int = 3): ByteArray? {
+        return try {
+            val pfd: ParcelFileDescriptor = context.contentResolver.openFileDescriptor(uri, "r") ?: return null
+            pfd.use {
+                PdfRenderer(it).use { renderer ->
+                    val pageCount = minOf(maxPages, renderer.pageCount)
+                    if (pageCount <= 0) return null
+                    val bitmaps = mutableListOf<Bitmap>()
+                    for (i in 0 until pageCount) {
+                        renderer.openPage(i).use { page ->
+                            val scale = 1400.0 / maxOf(1, page.width)
+                            val w = maxOf(1, (page.width * scale).roundToInt())
+                            val h = maxOf(1, (page.height * scale).roundToInt())
+                            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                            Canvas(bmp).drawColor(android.graphics.Color.WHITE)
+                            page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                            bitmaps.add(bmp)
+                        }
+                    }
+                    if (bitmaps.size == 1) {
+                        compressJpeg(bitmaps[0], 85)
+                    } else {
+                        val totalW = bitmaps.maxOf { it.width }
+                        val totalH = bitmaps.sumOf { it.height }
+                        val out = Bitmap.createBitmap(totalW, totalH, Bitmap.Config.ARGB_8888)
+                        val canvas = Canvas(out)
+                        canvas.drawColor(android.graphics.Color.WHITE)
+                        var y = 0f
+                        for (b in bitmaps) {
+                            canvas.drawBitmap(b, 0f, y, null)
+                            y += b.height.toFloat()
+                        }
+                        compressJpeg(out, 85)
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
 
     fun readBytes(context: Context, uri: Uri): ByteArray? =
         context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
@@ -92,6 +189,7 @@ object ReceiptImagePrep {
         } else filterMode
 
         val filtered = applyFilter(resized, effectiveFilter)
+        val qa = analyzeQuality(resized)
 
         var quality = preset.initialQuality.coerceIn(45, 95)
         var jpegBytes = compressJpeg(filtered, quality)
@@ -127,7 +225,10 @@ object ReceiptImagePrep {
             didAutoCrop = didCrop,
             isLikelyHandwritten = inkDetected,
             processingMs = elapsedMs,
-            previewBitmap = filtered
+            previewBitmap = filtered,
+            isBlurry = qa.isBlurry,
+            hasGlare = qa.hasGlare,
+            qualityWarning = qa.warning
         )
     }
 

@@ -61,5 +61,11 @@ class FiSharedCoreTest {
         assertTrue(!FiSharedInfo.isNewerVersion("0.7.3", "0.7.3"))
         assertTrue(!FiSharedInfo.isNewerVersion("0.7.2", "0.7.3"))
         assertTrue(FiSharedInfo.whatsNew.isNotEmpty())
+
+        val suggestions = FiSharedAnalytics.suggestVendors(
+            "lup",
+            listOf("Lupharm Pharmacy", "Bread Cafe", "lupharm pharmacy", "Lusaka Mart")
+        )
+        assertEquals(listOf("Lupharm Pharmacy"), suggestions)
     }
 }

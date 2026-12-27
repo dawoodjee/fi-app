@@ -14,8 +14,8 @@ data class WhatsNewEntry(
 )
 
 object FiSharedInfo {
-    const val MINOR = 7
-    const val IMPROVEMENT = 3
+    const val MINOR = 8
+    const val IMPROVEMENT = 0
     const val DEBUG = 0
     val VERSION: String = if (DEBUG > 0) "0.$MINOR.$IMPROVEMENT.$DEBUG" else "0.$MINOR.$IMPROVEMENT"
     const val AUTHOR_NAME = "Adam Dawoodjee"
@@ -25,6 +25,19 @@ object FiSharedInfo {
     const val LANDING_URL = "/"
 
     val whatsNew: List<WhatsNewEntry> = listOf(
+        WhatsNewEntry(
+            version = "0.8.0",
+            title = "On-Device AI, Review & Splits",
+            items = listOf(
+                "On-device tiny LLM model manager (Qwen 0.5B, SmolLM2 360M, Llama 1B)",
+                "Direct in-app Android APK update from the top-bar badge",
+                "1-tap Needs Review queue mode across Apple, Android & Web",
+                "Share-to-Fi PDF & image import (WhatsApp, Email, Files)",
+                "Receipt split editor for mixed Business/Personal & categories",
+                "Vendor autocomplete & merge tool",
+                "Pre-scan blur & glare quality guard"
+            )
+        ),
         WhatsNewEntry(
             version = "0.7.3",
             title = "Refresh, Updates & Review",
@@ -143,6 +156,27 @@ object FiSharedAnalytics {
             .split(Regex("[^a-z0-9]+"))
             .filter { it.isNotEmpty() }
             .joinToString(" ")
+
+    fun suggestVendors(query: String, merchants: List<String>, limit: Int = 6): List<String> {
+        val needle = normalizeName(query)
+        val unique = LinkedHashMap<String, String>()
+        for (m in merchants) {
+            val clean = m.trim()
+            val norm = normalizeName(clean)
+            if (norm.isNotEmpty() && norm !in unique) {
+                unique[norm] = clean
+            }
+        }
+        val entries = if (needle.isEmpty()) {
+            unique.values.toList()
+        } else {
+            unique.entries
+                .filter { (norm, _) -> norm.contains(needle) && norm != needle }
+                .sortedBy { (norm, _) -> if (norm.startsWith(needle)) 0 else 1 }
+                .map { it.value }
+        }
+        return entries.take(limit)
+    }
 
     fun normalizedCurrency(raw: String?): String =
         raw?.trim()?.uppercase()?.ifEmpty { "ZMW" } ?: "ZMW"

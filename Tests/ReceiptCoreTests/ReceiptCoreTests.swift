@@ -448,5 +448,6 @@ struct ReceiptCoreTests {
         #expect(FiAppInfo.isNewerVersion("0.7.3", than: "0.7.3") == false)
         #expect(FiAppInfo.isNewerVersion("0.7.2", than: "0.7.3") == false)
         #expect(!FiAppInfo.whatsNew.isEmpty)
+        #expect(ReceiptAnalytics.suggestVendors(query: "lup", merchants: ["Lupharm Pharmacy", "Bread Cafe", "lupharm pharmacy"]) == ["Lupharm Pharmacy"])
     }
 }

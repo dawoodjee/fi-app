@@ -76,7 +76,14 @@ object FiFrappeClient {
         return null
     }
 
-    suspend fun fetchServerPing(siteURL: String = "https://fi.bantoo.app"): Triple<String, String, String>? =
+    data class ServerPingInfo(
+        val version: String,
+        val releaseUrl: String,
+        val apkUrl: String,
+        val notes: String
+    )
+
+    suspend fun fetchServerPing(siteURL: String = "https://fi.bantoo.app"): ServerPingInfo? =
         withContext(Dispatchers.IO) {
             try {
                 val base = FrappeSession.normalizeSiteURL(siteURL)
@@ -85,12 +92,26 @@ object FiFrappeClient {
                 val ver = msg.optString("version").trim()
                 if (ver.isEmpty()) return@withContext null
                 val url = msg.optString("release_url").ifBlank { "https://github.com/dawoodjee/fi-app/releases/latest" }
+                val apkUrl = msg.optString("apk_url").ifBlank { "https://github.com/dawoodjee/fi-app/releases/latest/download/fi-android.apk" }
                 val notes = msg.optString("release_notes").ifBlank { "A newer version of Fi is available." }
-                Triple(ver, url, notes)
+                ServerPingInfo(ver, url, apkUrl, notes)
             } catch (_: Exception) {
                 null
             }
         }
+
+    suspend fun mergeVendors(
+        session: FrappeSession,
+        sourceMerchants: List<String>,
+        targetMerchant: String
+    ): Int = withContext(Dispatchers.IO) {
+        val body = JSONObject().apply {
+            put("source_merchants_json", JSONArray(sourceMerchants).toString())
+            put("target_merchant", targetMerchant.trim())
+        }
+        val res = requestJson("POST", "${session.siteURL}/api/method/fi.api.merge_vendors", session.authorizationHeader, body)
+        res.optJSONObject("message")?.optInt("updated", 0) ?: 0
+    }
 
     suspend fun login(
         siteURL: String,

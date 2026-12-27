@@ -77,22 +77,128 @@ public enum TaxCountryPreset: String, Codable, CaseIterable, Identifiable, Senda
     }
 }
 
+public struct OnDeviceModelSpec: Identifiable, Codable, Equatable, Sendable {
+    public let id: String
+    public let name: String
+    public let filename: String
+    public let sizeMB: Int
+    public let downloadURL: URL
+    public let note: String
+
+    public static let catalog: [OnDeviceModelSpec] = [
+        OnDeviceModelSpec(
+            id: "smollm2-360m-q4",
+            name: "SmolLM2 360M (Q4_K_M)",
+            filename: "smollm2-360m-instruct-q4_k_m.gguf",
+            sizeMB: 270,
+            downloadURL: URL(string: "https://huggingface.co/HuggingFaceTB/SmolLM2-360M-Instruct-GGUF/resolve/main/smollm2-360m-instruct-q4_k_m.gguf")!,
+            note: "Fastest · ideal for low-storage phones"
+        ),
+        OnDeviceModelSpec(
+            id: "qwen2.5-0.5b-q4",
+            name: "Qwen 2.5 0.5B (Q4_K_M)",
+            filename: "qwen2.5-0.5b-instruct-q4_k_m.gguf",
+            sizeMB: 490,
+            downloadURL: URL(string: "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf")!,
+            note: "Recommended balance for invoices"
+        ),
+        OnDeviceModelSpec(
+            id: "llama-3.2-1b-q4",
+            name: "Llama 3.2 1B (Q4_K_M)",
+            filename: "Llama-3.2-1B-Instruct-Q4_K_M.gguf",
+            sizeMB: 810,
+            downloadURL: URL(string: "https://huggingface.co/bartowski/Llama-3.2-1B-Instruct-GGUF/resolve/main/Llama-3.2-1B-Instruct-Q4_K_M.gguf")!,
+            note: "Highest accuracy for complex tables"
+        )
+    ]
+}
+
+public enum OnDeviceModelManager {
+    public static var modelsDirectory: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        let dir = base.appendingPathComponent("Fi/models", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    public static func fileURL(for spec: OnDeviceModelSpec) -> URL {
+        modelsDirectory.appendingPathComponent(spec.filename)
+    }
+
+    public static func isInstalled(_ spec: OnDeviceModelSpec) -> Bool {
+        let url = fileURL(for: spec)
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let size = attrs[.size] as? Int64 else { return false }
+        return size > 1_000_000
+    }
+
+    public static func delete(_ spec: OnDeviceModelSpec) {
+        try? FileManager.default.removeItem(at: fileURL(for: spec))
+    }
+
+    public static func download(_ spec: OnDeviceModelSpec, onProgress: @escaping @Sendable (Double) -> Void) async throws -> URL {
+        let (asyncBytes, response) = try await URLSession.shared.bytes(from: spec.downloadURL)
+        guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+            throw URLError(.badServerResponse)
+        }
+        let expected = max(1, http.expectedContentLength)
+        let dest = fileURL(for: spec)
+        let tmp = dest.appendingPathExtension("part")
+        FileManager.default.createFile(atPath: tmp.path, contents: nil)
+        let handle = try FileHandle(forWritingTo: tmp)
+        var buffer = Data()
+        var received: Int64 = 0
+        var lastPct = -1
+        do {
+            for try await byte in asyncBytes {
+                buffer.append(byte)
+                if buffer.count >= 65_536 {
+                    try handle.write(contentsOf: buffer)
+                    received += Int64(buffer.count)
+                    buffer.removeAll(keepingCapacity: true)
+                    let pct = Int((Double(received) / Double(expected)) * 100)
+                    if pct != lastPct {
+                        lastPct = pct
+                        onProgress(min(1.0, Double(received) / Double(expected)))
+                    }
+                }
+            }
+            if !buffer.isEmpty {
+                try handle.write(contentsOf: buffer)
+            }
+            try handle.close()
+            try? FileManager.default.removeItem(at: dest)
+            try FileManager.default.moveItem(at: tmp, to: dest)
+            onProgress(1.0)
+            return dest
+        } catch {
+            try? handle.close()
+            try? FileManager.default.removeItem(at: tmp)
+            throw error
+        }
+    }
+}
+
 /// Configuration for optional offline tiny quantized LLM (Ollama / llama.cpp / MLX OpenAI-compatible endpoint).
 public struct LocalAIConfig: Codable, Equatable, Sendable {
     public var enabled: Bool
     public var endpointURL: String
     public var model: String
+    public var selectedLocalModelId: String?
 
     public static let presetModels = ["qwen2.5:1.5b", "llama3.2:1b", "gemma3:1b"]
 
     public init(
         enabled: Bool = false,
         endpointURL: String = "http://127.0.0.1:11434/v1/chat/completions",
-        model: String = "qwen2.5:1.5b"
+        model: String = "qwen2.5:1.5b",
+        selectedLocalModelId: String? = nil
     ) {
         self.enabled = enabled
         self.endpointURL = endpointURL
         self.model = model
+        self.selectedLocalModelId = selectedLocalModelId
     }
 }
 

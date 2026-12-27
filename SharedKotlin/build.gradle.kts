@@ -3,7 +3,7 @@ plugins {
 }
 
 group = "com.fi.shared"
-version = "0.7.3"
+version = "0.8.0"
 
 repositories {
     mavenCentral()

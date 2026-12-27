@@ -19,6 +19,7 @@ public struct QuickCaptureResult: Sendable {
     public let isHandwritten: Bool
     public let duplicateMatch: DuplicateMatch?
     public let pendingImageData: Data?
+    public let qualityWarning: String?
 
     public init(
         record: ReceiptRecord,
@@ -27,7 +28,8 @@ public struct QuickCaptureResult: Sendable {
         mathVerified: Bool,
         isHandwritten: Bool,
         duplicateMatch: DuplicateMatch? = nil,
-        pendingImageData: Data? = nil
+        pendingImageData: Data? = nil,
+        qualityWarning: String? = nil
     ) {
         self.record = record
         self.qualityScore = qualityScore
@@ -36,6 +38,7 @@ public struct QuickCaptureResult: Sendable {
         self.isHandwritten = isHandwritten
         self.duplicateMatch = duplicateMatch
         self.pendingImageData = pendingImageData
+        self.qualityWarning = qualityWarning
     }
 }
 
@@ -261,6 +264,44 @@ public final class ReceiptStore {
         receipts.filter { $0.needsUpload || !$0.frappeSync.isSynced }.count
     }
 
+    public var needsReviewReceipts: [ReceiptRecord] {
+        receipts.filter { $0.status == .readyForAI || ($0.total ?? 0) <= 0 }
+    }
+
+    public var knownMerchants: [String] {
+        var seen = Set<String>()
+        var out: [String] = []
+        for r in receipts {
+            let m = r.merchant.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !m.isEmpty && seen.insert(m.lowercased()).inserted {
+                out.append(m)
+            }
+        }
+        return out
+    }
+
+    public func mergeVendors(sources: [String], target: String) async -> Int {
+        let cleanTarget = target.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanTarget.isEmpty, !sources.isEmpty else { return 0 }
+        let normSources = Set(sources.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
+        var localCount = 0
+        for i in receipts.indices {
+            let m = receipts[i].merchant.trimmingCharacters(in: .whitespacesAndNewlines)
+            if normSources.contains(m.lowercased()) && m != cleanTarget {
+                receipts[i].merchant = cleanTarget
+                receipts[i].needsUpload = true
+                receipts[i].localUpdatedAt = Date()
+                localCount += 1
+            }
+        }
+        if localCount > 0 { persistReceipts() }
+        var remoteCount = 0
+        if let session = frappeSession {
+            remoteCount = (try? await FrappeClient.mergeVendors(session: session, sourceMerchants: sources, targetMerchant: cleanTarget)) ?? 0
+        }
+        return max(localCount, remoteCount)
+    }
+
     public var filteredReceipts: [ReceiptRecord] {
         ReceiptAnalytics.filter(
             receipts,
@@ -435,7 +476,8 @@ public final class ReceiptStore {
                 mathVerified: parsed.mathVerified,
                 isHandwritten: record.isHandwritten,
                 duplicateMatch: dup,
-                pendingImageData: prepared.data
+                pendingImageData: prepared.data,
+                qualityWarning: prepared.qualityWarning
             )
         }
 
@@ -446,7 +488,8 @@ public final class ReceiptStore {
             qualityScore: parsed.qualityScore,
             isGoodQuality: parsed.isGoodQuality,
             mathVerified: parsed.mathVerified,
-            isHandwritten: record.isHandwritten
+            isHandwritten: record.isHandwritten,
+            qualityWarning: prepared.qualityWarning
         )
     }
 

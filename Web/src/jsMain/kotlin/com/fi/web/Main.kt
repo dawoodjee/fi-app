@@ -54,6 +54,9 @@ private var pendingDuplicateFiles: MutableList<Pair<File, String>> = mutableList
 private var selectedForApproval: MutableSet<String> = mutableSetOf()
 private var availableUpdateVersion: String? = null
 private var showWhatsNewModal: Boolean = false
+private var showReviewQueueModal: Boolean = false
+private var reviewQueueIndex: Int = 0
+private var reviewQueueList: List<dynamic> = emptyList()
 
 fun main() {
     injectStyles()
@@ -382,6 +385,77 @@ private fun loadAllData() {
     }
 }
 
+private fun needsReviewList(): List<dynamic> =
+    receipts.filter {
+        val st = (it.status as? String) ?: "ready_for_ai"
+        val tot = (it.total as? Number)?.toDouble() ?: 0.0
+        st == "ready_for_ai" || st == "captured" || tot <= 0.0
+    }
+
+private fun renderReviewQueueModal(): String {
+    val cur = reviewQueueList.getOrNull(reviewQueueIndex) ?: return """
+        <div class="modal-bg"><div class="modal" style="max-width:400px;padding:26px;text-align:center">
+            <div style="font-size:18px;font-weight:700;margin-bottom:6px">All caught up</div>
+            <div class="small muted" style="margin-bottom:16px">No more receipts need review.</div>
+            <button class="btn btn-primary" id="btn-rq-close">Done</button>
+        </div></div>
+    """.trimIndent()
+    val merch = esc((cur.merchant as? String) ?: "")
+    val tot = (cur.total as? Number)?.toDouble()?.takeIf { it > 0.0 }?.toString() ?: ""
+    val cat = (cur.category as? String) ?: "Uncategorized"
+    val sc = (cur.scope as? String) ?: "business"
+    val catOptions = categoriesList().joinToString("") { c ->
+        """<option value="${esc(c)}" ${if (c.equals(cat, true)) "selected" else ""}>${esc(c)}</option>"""
+    }
+    return """
+        <div class="modal-bg"><div class="modal" style="max-width:440px;padding:24px">
+            <div class="row" style="margin-bottom:14px">
+                <div style="font-weight:700;font-size:16px">Needs Review</div>
+                <div class="spacer"></div>
+                <span class="mono small muted">${reviewQueueIndex + 1} / ${reviewQueueList.size}</span>
+            </div>
+            <div style="display:flex;flex-direction:column;gap:10px;margin-bottom:16px">
+                <div><div class="label">Merchant</div><input id="rq-merch" value="$merch" placeholder="Merchant" style="width:100%;margin-top:4px"></div>
+                <div><div class="label">Total (${esc((cur.currency as? String) ?: "ZMW")})</div><input id="rq-total" type="number" step="0.01" value="$tot" placeholder="0.00" style="width:100%;margin-top:4px"></div>
+                <div class="grid-3">
+                    <div><div class="label">Scope</div><select id="rq-scope" style="width:100%;margin-top:4px">
+                        <option value="business" ${if (sc == "business") "selected" else ""}>Business</option>
+                        <option value="personal" ${if (sc == "personal") "selected" else ""}>Personal</option>
+                    </select></div>
+                    <div style="grid-column:span 2"><div class="label">Category</div><select id="rq-cat" style="width:100%;margin-top:4px">$catOptions</select></div>
+                </div>
+            </div>
+            <div class="row">
+                <button class="btn" id="btn-rq-close">Close</button>
+                <div class="spacer"></div>
+                <button class="btn" id="btn-rq-skip">Skip</button>
+                <button class="btn btn-primary" id="btn-rq-save">${if (reviewQueueIndex + 1 < reviewQueueList.size) "Save &amp; Next" else "Save"}</button>
+            </div>
+        </div></div>
+    """.trimIndent()
+}
+
+private fun bindReviewQueueModal() {
+    document.getElementById("btn-rq-close")?.addEventListener("click", { showReviewQueueModal = false; loadAllData() })
+    document.getElementById("btn-rq-skip")?.addEventListener("click", { reviewQueueIndex++; render() })
+    document.getElementById("btn-rq-save")?.addEventListener("click", {
+        val cur = reviewQueueList.getOrNull(reviewQueueIndex) ?: return@addEventListener
+        val remote = cur.frappeSync?.remoteName as? String ?: return@addEventListener
+        val merch = (document.getElementById("rq-merch") as? HTMLInputElement)?.value?.trim().orEmpty()
+        val tot = (document.getElementById("rq-total") as? HTMLInputElement)?.value?.trim()?.toDoubleOrNull()
+        val sc = (document.getElementById("rq-scope")?.asDynamic()?.value as? String) ?: "business"
+        val cat = (document.getElementById("rq-cat")?.asDynamic()?.value as? String) ?: "Uncategorized"
+        val nextStatus = if (merch.isNotEmpty() && (tot ?: 0.0) > 0.0) "extracted" else "ready_for_ai"
+        apiCall("POST", "/api/method/fi.api.update_extraction", json(
+            "name" to remote,
+            "data" to json("merchant" to merch, "total" to tot, "scope" to sc, "category" to cat, "userCorrected" to true, "status" to nextStatus)
+        )).then<Unit> { _: dynamic ->
+            reviewQueueIndex++
+            render()
+        }.catch { err: Throwable -> errorBanner = err.message; render() }
+    })
+}
+
 private fun checkForWebUpdate() {
     apiCall("GET", "/api/method/fi.api.ping").then<Unit> { msg: dynamic ->
         val remoteVer = (msg?.version as? String)?.trim().orEmpty()
@@ -461,6 +535,7 @@ private fun render() {
 
     val modalHtml = if (selectedReceipt != null) renderReceiptModal(selectedReceipt) else ""
     val whatsNewHtml = if (showWhatsNewModal) renderWhatsNewModal() else ""
+    val reviewModalHtml = if (showReviewQueueModal) renderReviewQueueModal() else ""
     val updatePillHtml = if (availableUpdateVersion != null) """<button class="pill pill-green" id="btn-web-update" style="border:none;cursor:pointer;font-family:'Space Mono',monospace;font-size:11px">↑ ${esc(availableUpdateVersion)}</button>""" else ""
 
     root.innerHTML = """
@@ -502,6 +577,7 @@ private fun render() {
         </div>
         $modalHtml
         $whatsNewHtml
+        $reviewModalHtml
     """.trimIndent()
 
     bindTopBar()
@@ -511,6 +587,7 @@ private fun render() {
         else -> bindReceipts()
     }
     if (selectedReceipt != null) bindReceiptModal()
+    if (showReviewQueueModal) bindReviewQueueModal()
 }
 
 private fun renderLogin(): String = """
@@ -644,6 +721,7 @@ private fun renderReceipts(): String {
                 <button class="chip ${if (scopeFilter == "all") "active" else ""}" data-scope="all">All</button>
                 <button class="chip ${if (scopeFilter == "business") "active" else ""}" data-scope="business">Business</button>
                 <button class="chip ${if (scopeFilter == "personal") "active" else ""}" data-scope="personal">Personal</button>
+                ${if (needsReviewList().isNotEmpty()) """<button class="chip" id="btn-open-review" style="background:rgba(234,88,12,0.12);color:#EA580C;font-weight:600">Review ${needsReviewList().size}</button>""" else ""}
                 <input id="search-input" type="search" placeholder="Search merchant or category…" value="${esc(searchQuery)}" style="min-width:220px">
                 <div class="spacer"></div>
                 <label class="btn btn-primary" style="display:inline-flex;align-items:center;gap:6px" data-tip="Upload one or more receipt images">
@@ -996,6 +1074,14 @@ private fun renderSettings(): String {
             </div>
         </div>
         <div class="card">
+            <div class="label" style="margin-bottom:10px">Merge Duplicate Vendors</div>
+            <div class="row">
+                <input id="merge-src" placeholder="Source names (comma-separated)" style="flex:1;min-width:200px">
+                <input id="merge-tgt" placeholder="Target canonical name" style="flex:1;min-width:180px">
+                <button class="btn btn-primary" id="btn-merge-vendors">Merge</button>
+            </div>
+        </div>
+        <div class="card">
             <div class="row">
                 <div class="fi-badge" style="width:40px;height:40px;font-size:18px">Fi</div>
                 <div>
@@ -1021,6 +1107,12 @@ private fun bindTopBar() {
         })
     }
     document.getElementById("btn-refresh")?.addEventListener("click", { checkForWebUpdate(); loadAllData() })
+    document.getElementById("btn-open-review")?.addEventListener("click", {
+        reviewQueueList = needsReviewList()
+        reviewQueueIndex = 0
+        showReviewQueueModal = true
+        render()
+    })
     document.getElementById("btn-web-update")?.addEventListener("click", { reloadWithFreshCache() })
     document.getElementById("btn-close-whats-new")?.addEventListener("click", { showWhatsNewModal = false; render() })
     val wnBtns = document.querySelectorAll("[data-open-whats-new]")
@@ -1323,6 +1415,17 @@ private fun bindSettings() {
         list.add("Uncategorized")
         apiCall("POST", "/api/method/fi.api.save_budgets_and_categories", json("categories_json" to JSON.stringify(list.toTypedArray())))
             .then<Unit> { me: dynamic -> profile = me; localStorage.setItem(PROFILE_KEY, JSON.stringify(me)); statusBanner = "Category added."; render() }
+    })
+    document.getElementById("btn-merge-vendors")?.addEventListener("click", {
+        val srcRaw = (document.getElementById("merge-src") as? HTMLInputElement)?.value?.trim().orEmpty()
+        val tgt = (document.getElementById("merge-tgt") as? HTMLInputElement)?.value?.trim().orEmpty()
+        val srcs = srcRaw.split(",").map { it.trim() }.filter { it.isNotEmpty() }.toTypedArray()
+        if (srcs.isEmpty() || tgt.isEmpty()) return@addEventListener
+        apiCall("POST", "/api/method/fi.api.merge_vendors", json("source_merchants_json" to JSON.stringify(srcs), "target_merchant" to tgt))
+            .then<Unit> { res: dynamic ->
+                statusBanner = "Merged ${res?.updated ?: 0} receipt(s) into $tgt."
+                loadAllData()
+            }.catch { err: Throwable -> errorBanner = err.message; render() }
     })
     val rmBtns = document.querySelectorAll("[data-rm-cat]")
     for (i in 0 until rmBtns.length) {

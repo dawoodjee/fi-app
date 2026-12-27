@@ -12,6 +12,7 @@ import com.fi.app.core.FiQuickParser
 import com.fi.app.core.LocalAIConfig
 import com.fi.app.core.PhotoPriceMatch
 import com.fi.app.core.QuickParsedReceipt
+import com.fi.shared.FiSharedAnalytics
 import com.fi.shared.FiSharedInfo
 import com.fi.shared.FiSharedTax
 import com.fi.shared.TaxPreset
@@ -59,7 +60,8 @@ data class QuickCaptureOutcome(
     val mathVerified: Boolean,
     val isHandwritten: Boolean,
     val duplicateMatch: DuplicateMatch? = null,
-    val pendingFile: File? = null
+    val pendingFile: File? = null,
+    val qualityWarning: String? = null
 )
 
 class FiStore(private val context: Context) {
@@ -90,6 +92,8 @@ class FiStore(private val context: Context) {
         private set
     var availableUpdateUrl by mutableStateOf("https://github.com/dawoodjee/fi-app/releases/latest")
         private set
+    var availableUpdateApkUrl by mutableStateOf("https://github.com/dawoodjee/fi-app/releases/latest/download/fi-android.apk")
+        private set
     var availableUpdateNotes by mutableStateOf<String?>(null)
         private set
 
@@ -108,10 +112,17 @@ class FiStore(private val context: Context) {
             enabled = prefs.getBoolean("local_ai_enabled", false),
             endpointUrl = prefs.getString("local_ai_url", "http://127.0.0.1:11434/v1/chat/completions")
                 ?: "http://127.0.0.1:11434/v1/chat/completions",
-            model = prefs.getString("local_ai_model", "qwen2.5:1.5b") ?: "qwen2.5:1.5b"
+            model = prefs.getString("local_ai_model", "qwen2.5:1.5b") ?: "qwen2.5:1.5b",
+            selectedLocalModelId = prefs.getString("local_ai_model_id", null)
         )
     )
         private set
+
+    val needsReviewReceipts: List<ReceiptRecord>
+        get() = receipts.filter { it.status == ReceiptStatus.READY_FOR_AI || (it.total ?: 0.0) <= 0.0 }
+
+    val knownMerchants: List<String>
+        get() = receipts.mapNotNull { it.merchant.trim().takeIf { m -> m.isNotEmpty() } }.distinct()
 
     var localCategories by mutableStateOf<List<String>>(loadLocalCategories())
         private set
@@ -197,6 +208,7 @@ class FiStore(private val context: Context) {
             .putBoolean("local_ai_enabled", config.enabled)
             .putString("local_ai_url", config.endpointUrl)
             .putString("local_ai_model", config.model)
+            .putString("local_ai_model_id", config.selectedLocalModelId)
             .apply()
     }
 
@@ -336,7 +348,8 @@ class FiStore(private val context: Context) {
                         mathVerified = parsed.mathVerified,
                         isHandwritten = record.isHandwritten,
                         duplicateMatch = dup,
-                        pendingFile = savedFile
+                        pendingFile = savedFile,
+                        qualityWarning = prep.qualityWarning
                     )
                 }
             }
@@ -348,7 +361,8 @@ class FiStore(private val context: Context) {
                 qualityScore = parsed.qualityScore,
                 isGoodQuality = parsed.isGoodQuality,
                 mathVerified = parsed.mathVerified,
-                isHandwritten = record.isHandwritten
+                isHandwritten = record.isHandwritten,
+                qualityWarning = prep.qualityWarning
             )
         } finally {
             isProcessingCapture = false
@@ -584,15 +598,34 @@ class FiStore(private val context: Context) {
     suspend fun checkForUpdate() {
         val site = activeSession?.siteURL ?: "https://fi.bantoo.app"
         val ping = FiFrappeClient.fetchServerPing(site) ?: return
-        val (remoteVer, url, notes) = ping
-        if (FiSharedInfo.isNewerVersion(remoteVer, FiAppInfo.VERSION)) {
-            availableUpdateVersion = remoteVer
-            availableUpdateUrl = url
-            availableUpdateNotes = notes
+        if (FiSharedInfo.isNewerVersion(ping.version, FiAppInfo.VERSION)) {
+            availableUpdateVersion = ping.version
+            availableUpdateUrl = ping.releaseUrl
+            availableUpdateApkUrl = ping.apkUrl
+            availableUpdateNotes = ping.notes
         } else {
             availableUpdateVersion = null
             availableUpdateNotes = null
         }
+    }
+
+    suspend fun mergeVendors(sourceMerchants: List<String>, targetMerchant: String): Int {
+        val target = targetMerchant.trim()
+        if (target.isEmpty() || sourceMerchants.isEmpty()) return 0
+        val normSources = sourceMerchants.map { FiSharedAnalytics.normalizeName(it) }.toSet()
+        var localCount = 0
+        receipts = receipts.map { r ->
+            if (FiSharedAnalytics.normalizeName(r.merchant) in normSources && r.merchant.trim() != target) {
+                localCount++
+                r.copy(merchant = target, needsUpload = true, localUpdatedAt = System.currentTimeMillis())
+            } else r
+        }
+        persistReceipts()
+        val session = activeSession
+        val remoteCount = if (session != null) {
+            runCatching { FiFrappeClient.mergeVendors(session, sourceMerchants, target) }.getOrDefault(0)
+        } else 0
+        return maxOf(localCount, remoteCount)
     }
 
     suspend fun refreshAll(): String {

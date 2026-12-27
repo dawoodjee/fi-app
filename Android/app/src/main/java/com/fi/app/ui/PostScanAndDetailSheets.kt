@@ -416,6 +416,21 @@ fun ReceiptDetailPane(
                         bold = true,
                         onCommit = { next -> store.recordUserAdjustment(receipt, receipt.copy(merchant = next.trim())) }
                     )
+                    val vendorSuggestions = remember(receipt.merchant, store.receipts) {
+                        com.fi.shared.FiSharedAnalytics.suggestVendors(receipt.merchant, store.knownMerchants, limit = 4)
+                    }
+                    if (receipt.merchant.length >= 2 && vendorSuggestions.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            vendorSuggestions.forEach { suggestion ->
+                                SoftChip(suggestion, false, {
+                                    store.recordUserAdjustment(receipt, receipt.copy(merchant = suggestion))
+                                })
+                            }
+                        }
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                         StatusPill(receipt.status)
                         Surface(shape = RoundedCornerShape(50), color = FiPalette.subtleFill()) {
@@ -577,6 +592,63 @@ fun ReceiptDetailPane(
                     }
                 }
             }
+        }
+
+        // Splits Card (mixed Business/Personal & multi-category)
+        FiCard(modifier = Modifier.fillMaxWidth()) {
+            val totalVal = receipt.total ?: 0.0
+            val splitSum = receipt.splits.sumOf { it.amount }
+            val remaining = totalVal - splitSum
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("SPLITS", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                if (receipt.splits.isNotEmpty()) {
+                    Text(
+                        "Rem: ${FiFormat.money(remaining, receipt.currency)}",
+                        fontFamily = SpaceMonoRegularFamily,
+                        fontSize = 11.sp,
+                        color = if (kotlin.math.abs(remaining) < 0.05) FiPalette.green else FiPalette.orange
+                    )
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            receipt.splits.forEachIndexed { idx, split ->
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(split.category, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                    SoftChip(split.scope.displayName, false, {
+                        val nextScope = if (split.scope == ExpenseScope.BUSINESS) ExpenseScope.PERSONAL else ExpenseScope.BUSINESS
+                        val next = receipt.splits.toMutableList().apply { set(idx, split.copy(scope = nextScope)) }
+                        store.recordUserAdjustment(receipt, receipt.copy(splits = next))
+                    })
+                    Text(FiFormat.money(split.amount, receipt.currency), fontFamily = SpaceMonoRegularFamily, fontSize = 12.sp)
+                    IconButton(
+                        onClick = {
+                            val next = receipt.splits.toMutableList().apply { removeAt(idx) }
+                            store.recordUserAdjustment(receipt, receipt.copy(splits = next))
+                        },
+                        modifier = Modifier.size(24.dp)
+                    ) {
+                        Icon(Icons.Outlined.Close, contentDescription = "Remove split", modifier = Modifier.size(14.dp))
+                    }
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            OutlinedButton(
+                onClick = {
+                    val defaultAmt = if (receipt.splits.isEmpty() && totalVal > 0.0) totalVal / 2.0 else maxOf(0.0, remaining)
+                    val newSplit = com.fi.app.model.ReceiptSplit(
+                        category = receipt.category.ifBlank { "Uncategorized" },
+                        scope = if (receipt.splits.isEmpty()) ExpenseScope.PERSONAL else receipt.scope,
+                        amount = kotlin.math.round(defaultAmt * 100.0) / 100.0,
+                        percentage = if (totalVal > 0.0) kotlin.math.round((defaultAmt / totalVal) * 1000.0) / 10.0 else 0.0
+                    )
+                    store.recordUserAdjustment(receipt, receipt.copy(splits = receipt.splits + newSplit))
+                },
+                modifier = Modifier.fillMaxWidth()
+            ) { Text("+ Add Split") }
         }
 
         // Line items with Price Comparison badges + tap-to-edit & + Add

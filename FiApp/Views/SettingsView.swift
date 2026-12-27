@@ -49,6 +49,12 @@ struct SettingsView: View {
     @State private var isTestingLocalAI = false
     @State private var localAIMessage: String?
     @State private var showWhatsNew = false
+    @State private var showMergeVendors = false
+    @State private var mergeTargetName = ""
+    @State private var mergeSelected: Set<String> = []
+    @State private var downloadingModelID: String?
+    @State private var modelDownloadProgress: Double = 0
+    @State private var modelTick = 0
 
     private static let mcpBinaryPath = "/Users/quan/Swift/MCP/fi-mcp"
 
@@ -147,6 +153,53 @@ struct SettingsView: View {
             .presentationDetents([.medium])
             #if os(macOS)
             .frame(minWidth: 380, minHeight: 360)
+            #endif
+        }
+        .sheet(isPresented: $showMergeVendors) {
+            NavigationStack {
+                Form {
+                    Section("Pick spellings to combine") {
+                        ForEach(store.knownMerchants, id: \.self) { m in
+                            let isSel = mergeSelected.contains(m)
+                            Button {
+                                if isSel { mergeSelected.remove(m) }
+                                else {
+                                    mergeSelected.insert(m)
+                                    if mergeTargetName.isEmpty { mergeTargetName = m }
+                                }
+                            } label: {
+                                HStack {
+                                    Text(m).foregroundStyle(.primary)
+                                    Spacer()
+                                    if isSel { Image(systemName: "checkmark.circle.fill").foregroundStyle(.green) }
+                                }
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    Section("Target merchant name") {
+                        TextField("Canonical name", text: $mergeTargetName)
+                    }
+                }
+                .navigationTitle("Merge Vendors")
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) { Button("Cancel") { showMergeVendors = false } }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Merge") {
+                            let srcs = Array(mergeSelected)
+                            let tgt = mergeTargetName
+                            Task {
+                                let count = await store.mergeVendors(sources: srcs, target: tgt)
+                                authMessage = "Merged \(count) receipt(s) into \(tgt)."
+                                showMergeVendors = false
+                            }
+                        }
+                        .disabled(mergeSelected.isEmpty || mergeTargetName.trimmingCharacters(in: .whitespaces).isEmpty)
+                    }
+                }
+            }
+            #if os(macOS)
+            .frame(minWidth: 380, minHeight: 400)
             #endif
         }
         .onAppear {
@@ -519,6 +572,59 @@ struct SettingsView: View {
                             .lineLimit(1)
                     }
                 }
+
+                Divider()
+
+                Text("On-Device Models (GGUF)")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+
+                ForEach(OnDeviceModelSpec.catalog) { spec in
+                    let installed = modelTick >= 0 && OnDeviceModelManager.isInstalled(spec)
+                    let isDownloading = downloadingModelID == spec.id
+                    HStack(alignment: .center, spacing: 10) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("\(spec.name) · \(spec.sizeMB) MB")
+                                .font(.caption.weight(.medium))
+                            Text(spec.note)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                            if isDownloading {
+                                ProgressView(value: modelDownloadProgress)
+                            }
+                        }
+                        Spacer()
+                        if installed {
+                            Button("Delete", role: .destructive) {
+                                OnDeviceModelManager.delete(spec)
+                                modelTick += 1
+                            }
+                            .font(.caption)
+                        } else {
+                            Button(isDownloading ? "\(Int(modelDownloadProgress * 100))%" : "Get") {
+                                downloadingModelID = spec.id
+                                modelDownloadProgress = 0
+                                Task {
+                                    do {
+                                        _ = try await OnDeviceModelManager.download(spec) { p in
+                                            Task { @MainActor in modelDownloadProgress = p }
+                                        }
+                                        store.localAIConfig.selectedLocalModelId = spec.id
+                                        localAIMessage = "Downloaded \(spec.name)"
+                                    } catch {
+                                        localAIMessage = error.localizedDescription
+                                    }
+                                    downloadingModelID = nil
+                                    modelTick += 1
+                                }
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .disabled(downloadingModelID != nil)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
             }
         } header: {
             Text("Local AI (Offline)")
@@ -553,6 +659,15 @@ struct SettingsView: View {
                     }
                 }
                 .disabled(newCategoryName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+            if store.knownMerchants.count >= 2 {
+                Button {
+                    mergeSelected.removeAll()
+                    mergeTargetName = ""
+                    showMergeVendors = true
+                } label: {
+                    Label("Merge Duplicate Vendors", systemImage: "arrow.triangle.merge")
+                }
             }
         } header: {
             Text("Categories")

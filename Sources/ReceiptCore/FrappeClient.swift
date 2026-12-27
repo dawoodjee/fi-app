@@ -285,6 +285,25 @@ public struct FrappeClient: ReceiptSyncClient, Sendable {
 
     // MARK: - Auth & Profile
 
+    public static func mergeVendors(
+        session: FrappeSession,
+        sourceMerchants: [String],
+        targetMerchant: String
+    ) async throws -> Int {
+        let data = try await performJSONRequest(
+            urlString: "\(session.siteURL)/api/method/fi.api.merge_vendors",
+            method: "POST",
+            authHeader: session.authorizationHeader,
+            jsonObject: [
+                "source_merchants_json": (try? String(data: JSONSerialization.data(withJSONObject: sourceMerchants), encoding: .utf8)) ?? "[]",
+                "target_merchant": targetMerchant.trimmingCharacters(in: .whitespacesAndNewlines)
+            ]
+        )
+        let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        let msg = obj?["message"] as? [String: Any]
+        return msg?["updated"] as? Int ?? 0
+    }
+
     public static func login(
         siteURL: String = "https://fi.bantoo.app",
         username: String,

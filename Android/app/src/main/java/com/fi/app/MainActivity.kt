@@ -88,6 +88,7 @@ import com.fi.app.model.FiDates
 import com.fi.app.model.FiFormat
 import com.fi.app.model.PostScanBehavior
 import com.fi.app.model.ReceiptRecord
+import com.fi.app.sync.FiApkUpdater
 import com.fi.app.sync.FiStore
 import com.fi.app.sync.QuickCaptureOutcome
 import com.fi.app.ui.AccountScreen
@@ -99,6 +100,7 @@ import com.fi.app.ui.InsightsScreen
 import com.fi.app.ui.MultiPageReviewDialog
 import com.fi.app.ui.PostScanPreviewSheet
 import com.fi.app.ui.ReceiptDetailPane
+import com.fi.app.ui.ReviewQueueDialog
 import com.fi.app.ui.SoftChip
 import com.fi.app.ui.SpaceMonoRegularFamily
 import com.fi.app.ui.StatusPill
@@ -115,15 +117,45 @@ import kotlinx.coroutines.launch
  * - Zero-prompt ML Kit Document Scanner with quality-gated Preview/Batch loop
  */
 class MainActivity : ComponentActivity() {
+    private var sharedUrisState by mutableStateOf<List<Uri>>(emptyList())
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        handleShareIntent(intent)
         val store = FiStore(applicationContext)
         setContent {
             FiTheme {
-                FiRootApp(store)
+                FiRootApp(
+                    store = store,
+                    sharedUris = sharedUrisState,
+                    onConsumeShared = { sharedUrisState = emptyList() }
+                )
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleShareIntent(intent)
+    }
+
+    private fun handleShareIntent(intent: Intent?) {
+        if (intent == null) return
+        val uris = mutableListOf<Uri>()
+        when (intent.action) {
+            Intent.ACTION_SEND -> {
+                @Suppress("DEPRECATION")
+                val u = intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
+                if (u != null) uris.add(u)
+            }
+            Intent.ACTION_SEND_MULTIPLE -> {
+                @Suppress("DEPRECATION")
+                val list = intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)
+                if (list != null) uris.addAll(list)
+            }
+        }
+        if (uris.isNotEmpty()) sharedUrisState = uris
     }
 }
 
@@ -135,7 +167,11 @@ private enum class FiTab(val title: String, val icon: androidx.compose.ui.graphi
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun FiRootApp(store: FiStore) {
+private fun FiRootApp(
+    store: FiStore,
+    sharedUris: List<Uri> = emptyList(),
+    onConsumeShared: () -> Unit = {}
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val config = LocalConfiguration.current
@@ -152,6 +188,9 @@ private fun FiRootApp(store: FiStore) {
     var priceCheckMode by remember { mutableStateOf(false) }
     var refreshToast by remember { mutableStateOf<String?>(null) }
     var showUpdateDialog by remember { mutableStateOf(false) }
+    var updateProgress by remember { mutableStateOf<Float?>(null) }
+    var updateError by remember { mutableStateOf<String?>(null) }
+    var showReviewQueue by remember { mutableStateOf(false) }
 
     val scannerClient = remember {
         val opts = GmsDocumentScannerOptions.Builder()
@@ -173,10 +212,10 @@ private fun FiRootApp(store: FiStore) {
         }
         selectedReceiptId = final.record.id
         if (store.postScanMode == PostScanBehavior.PREVIEW && final.isGoodQuality) {
-            lowQualityBanner = null
+            lowQualityBanner = final.qualityWarning
             postScanOutcome = final
-        } else if (!final.isGoodQuality) {
-            lowQualityBanner = "Saved — image looked unclear. Try steadier light for sharper totals."
+        } else if (!final.isGoodQuality || final.qualityWarning != null) {
+            lowQualityBanner = final.qualityWarning ?: "Saved — image looked unclear. Try steadier light for sharper totals."
             postScanOutcome = final
         } else {
             // Batch mode: immediately ready for next scan.
@@ -251,6 +290,7 @@ private fun FiRootApp(store: FiStore) {
                                 photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                             },
                             onScanTap = { launchScanner(false) },
+                            onReviewQueueTap = { showReviewQueue = true },
                             modifier = Modifier.weight(0.45f).fillMaxHeight()
                         )
                         VerticalDivider(color = FiPalette.hairline())
@@ -281,6 +321,7 @@ private fun FiRootApp(store: FiStore) {
                             photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                         },
                         onScanTap = { launchScanner(false) },
+                        onReviewQueueTap = { showReviewQueue = true },
                         modifier = Modifier.fillMaxSize()
                     )
                 }
@@ -449,10 +490,28 @@ private fun FiRootApp(store: FiStore) {
         }
     }
 
+    LaunchedEffect(sharedUris) {
+        if (sharedUris.isNotEmpty()) {
+            onConsumeShared()
+            for (uri in sharedUris) {
+                val mime = context.contentResolver.getType(uri).orEmpty()
+                val bytes = if (mime.contains("pdf", true) || uri.toString().lowercase().endsWith(".pdf")) {
+                    ReceiptImagePrep.renderPdfToJpegBytes(context, uri)
+                } else {
+                    ReceiptImagePrep.readBytes(context, uri)
+                }
+                if (bytes != null) {
+                    ingestSinglePage(bytes)
+                }
+            }
+            currentTab = FiTab.RECEIPTS
+        }
+    }
+
     if (showUpdateDialog) {
         val ver = store.availableUpdateVersion ?: ""
         AlertDialog(
-            onDismissRequest = { showUpdateDialog = false },
+            onDismissRequest = { if (updateProgress == null) { showUpdateDialog = false; updateError = null } },
             title = {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     FiLogoBadge(size = 28.dp)
@@ -463,20 +522,56 @@ private fun FiRootApp(store: FiStore) {
                 }
             },
             text = {
-                Text(
-                    store.availableUpdateNotes ?: "A newer version of Fi is ready.",
-                    style = MaterialTheme.typography.bodySmall
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        store.availableUpdateNotes ?: "A newer version of Fi is ready.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    updateProgress?.let { p ->
+                        androidx.compose.material3.LinearProgressIndicator(
+                            progress = { p },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Text("${(p * 100).toInt()}%", fontFamily = SpaceMonoRegularFamily, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    updateError?.let { err ->
+                        Text(err, style = MaterialTheme.typography.bodySmall, color = FiPalette.red)
+                    }
+                }
             },
             confirmButton = {
-                Button(onClick = {
-                    showUpdateDialog = false
-                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(store.availableUpdateUrl)))
-                }) { Text("Update") }
+                Button(
+                    enabled = updateProgress == null,
+                    onClick = {
+                        updateError = null
+                        updateProgress = 0.01f
+                        scope.launch {
+                            try {
+                                FiApkUpdater.downloadAndInstall(context, store.availableUpdateApkUrl) { p ->
+                                    updateProgress = p
+                                }
+                                updateProgress = null
+                                showUpdateDialog = false
+                            } catch (e: Exception) {
+                                updateProgress = null
+                                updateError = "Direct install failed — opening release page."
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(store.availableUpdateUrl)))
+                            }
+                        }
+                    }
+                ) { Text(if (updateProgress != null) "Downloading…" else "Update") }
             },
             dismissButton = {
-                TextButton(onClick = { showUpdateDialog = false }) { Text("Later") }
+                TextButton(enabled = updateProgress == null, onClick = { showUpdateDialog = false; updateError = null }) { Text("Later") }
             }
+        )
+    }
+
+    if (showReviewQueue) {
+        ReviewQueueDialog(
+            store = store,
+            initialQueue = remember { store.needsReviewReceipts },
+            onDismiss = { showReviewQueue = false }
         )
     }
 
@@ -578,6 +673,7 @@ private fun ReceiptsListPane(
     onSelect: (String) -> Unit,
     onImportTap: () -> Unit,
     onScanTap: () -> Unit,
+    onReviewQueueTap: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var scopeFilter by remember { mutableStateOf<ExpenseScope?>(null) }
@@ -610,12 +706,16 @@ private fun ReceiptsListPane(
             }
         }
 
-        // Scope filter chips
+        // Scope filter chips + 1-tap Review N pill
         item {
+            val reviewCount = store.needsReviewReceipts.size
             Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 SoftChip("All", scopeFilter == null, { scopeFilter = null })
                 SoftChip("Business", scopeFilter == ExpenseScope.BUSINESS, { scopeFilter = ExpenseScope.BUSINESS }, icon = Icons.Outlined.Business)
                 SoftChip("Personal", scopeFilter == ExpenseScope.PERSONAL, { scopeFilter = ExpenseScope.PERSONAL }, icon = Icons.Outlined.Person)
+                if (reviewCount > 0) {
+                    SoftChip("Review $reviewCount", false, onReviewQueueTap, icon = Icons.Outlined.WarningAmber)
+                }
             }
         }
 

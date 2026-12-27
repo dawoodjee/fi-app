@@ -21,10 +21,9 @@
 - **`0.7.1`** — Wired Local AI & automatic Tax ID/TPIN extraction into Apple & Android capture pipelines, added **Local AI (Offline)** settings UI on Apple & Android, added Web **Tax Preset** selector and single-receipt **Approve / Mark Reimbursed** buttons in the modal, and eliminated the last Swift compiler warning.
 - **`0.7.2`** — Final UX & docs cleanup: updated landing page (`fi.bantoo.app`) with Local AI & Team Approvals cards, refreshed `README.md` & `ROADMAP.md`, Python syntax audit, and full regression verification across all targets.
 - **`0.7.3`** — Responsive Refresh with live spinner & status feedback across Apple & Android, auto-verified complete scans + clearer **`Needs review`** status label, minimal home-screen **Update available** badge (`↑ <version>`) powered by `/api/method/fi.api.ping`, and tappable **About → What's New** modal on Apple, Android & Web.
+- **`0.8.0`** — **On-device tiny LLM model manager** (`SmolLM2 360M`, `Qwen 2.5 0.5B`, `Llama 3.2 1B` GGUF download/delete), **direct in-app Android APK update** (`FiApkUpdater` + `FileProvider` + GitHub Release APK asset), **1-tap Needs Review queue mode** across Apple/Android/Web, **Share-to-Fi PDF & image import** (`ACTION_SEND` + `PdfRenderer` / `PDFKit`), **Receipt Split editor** (`splits_json`), **Vendor autocomplete & merge** (`fi.api.merge_vendors`), and **Pre-scan blur & glare guard**.
 
-## Roadmap to `0.8.0`
-1. **On-Device Downloadable Tiny LLM** — Bundled/downloadable quantized text LLM (GGUF / MLX / MediaPipe) for offline receipt structuring with zero external Ollama server required.
-2. **Bank & Mobile Money Auto-Reconciliation** — Import Airtel Money / MTN MoMo / bank CSV statements and auto-match against scanned receipts (flagging unmatched transactions).
-3. **Monthly Tax Compliance Pack** — One-tap ZIP export formatted for ZRA / SARS / KRA VAT filing (summary CSV + PDF + linked receipt images).
-4. **Scheduled Spend Digests & Cap Alerts** — Weekly email/push spend digests and automatic threshold alerts at 80% and 100% of monthly budgets and user caps.
-5. **Android Direct In-App Update** — Publish signed release APK assets to GitHub Releases and support one-tap download & install directly from the minimal update indicator.
+## Later (`0.9+`)
+- **Bank & Mobile Money Auto-Reconciliation** — Import Airtel Money / MTN MoMo / bank CSV statements and auto-match against scanned receipts (flagging unmatched transactions).
+- **Monthly Tax Compliance Pack** — One-tap ZIP export formatted for ZRA / SARS / KRA VAT filing (summary CSV + PDF + linked receipt images).
+- **Scheduled Spend Digests & Cap Alerts** — Weekly email/push spend digests and automatic threshold alerts at 80% and 100% of monthly budgets and user caps.

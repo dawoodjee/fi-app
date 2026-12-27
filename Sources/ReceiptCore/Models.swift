@@ -16,8 +16,8 @@ public struct WhatsNewEntry: Identifiable, Sendable {
 }
 
 public enum FiAppInfo {
-    public static let minor = 7
-    public static let improvement = 3
+    public static let minor = 8
+    public static let improvement = 0
     public static let debug = 0
     public static let version: String = debug > 0 ? "0.\(minor).\(improvement).\(debug)" : "0.\(minor).\(improvement)"
     public static let marketingVersion = "0.\(minor).\(improvement)"
@@ -29,6 +29,19 @@ public enum FiAppInfo {
     public static let webURL = URL(string: "https://fi.bantoo.app")!
 
     public static let whatsNew: [WhatsNewEntry] = [
+        WhatsNewEntry(
+            version: "0.8.0",
+            title: "On-Device AI, Review & Splits",
+            items: [
+                "On-device tiny LLM model manager (Qwen 0.5B, SmolLM2 360M, Llama 1B)",
+                "Direct in-app Android APK update from the top-bar badge",
+                "1-tap Needs Review queue mode across Apple, Android & Web",
+                "Share-to-Fi PDF & image import (WhatsApp, Email, Files)",
+                "Receipt split editor for mixed Business/Personal & categories",
+                "Vendor autocomplete & merge tool",
+                "Pre-scan blur & glare quality guard"
+            ]
+        ),
         WhatsNewEntry(
             version: "0.7.3",
             title: "Refresh, Updates & Review",

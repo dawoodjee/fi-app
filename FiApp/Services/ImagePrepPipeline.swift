@@ -3,6 +3,7 @@ import CoreImage.CIFilterBuiltins
 import CryptoKit
 import Foundation
 import ImageIO
+import PDFKit
 import ReceiptCore
 import UniformTypeIdentifiers
 #if canImport(Vision)
@@ -29,6 +30,9 @@ public struct PreparedReceiptImage: Sendable {
     public let didAutoCrop: Bool
     public let isLikelyHandwritten: Bool
     public let processingMilliseconds: Int
+    public let isBlurry: Bool
+    public let hasGlare: Bool
+    public let qualityWarning: String?
 
     public var bytesSaved: Int { max(0, originalBytes - compressedBytes) }
     public var savingsPercent: Int {
@@ -50,9 +54,15 @@ public enum ImagePrepPipeline {
     ) -> PreparedReceiptImage? {
         let start = CFAbsoluteTimeGetCurrent()
 
-        // 1. Hardware-subsampled, EXIF-oriented decode (avoids decoding full 12–48 MP camera buffers).
+        // 1. Auto-render PDF invoices if needed, then hardware-subsampled decode.
+        let effectiveData: Data
+        if rawData.prefix(4) == Data("%PDF".utf8), let pdfJpeg = renderPDFToJPEGData(rawData) {
+            effectiveData = pdfJpeg
+        } else {
+            effectiveData = rawData
+        }
         let decodeMax = autoDetectDocumentCrop ? max(2200, config.maxDimension) : config.maxDimension
-        guard let decoded = loadDownsampledCIImage(from: rawData, maxPixelSize: decodeMax) ?? CIImage(data: rawData) else {
+        guard let decoded = loadDownsampledCIImage(from: effectiveData, maxPixelSize: decodeMax) ?? CIImage(data: effectiveData) else {
             return nil
         }
 
@@ -64,6 +74,110 @@ public enum ImagePrepPipeline {
             autoDetectDocumentCrop: autoDetectDocumentCrop,
             startTime: start
         )
+    }
+
+    public static func renderPDFToJPEGData(_ pdfData: Data, maxPages: Int = 3) -> Data? {
+        guard let doc = PDFDocument(data: pdfData), doc.pageCount > 0 else { return nil }
+        let count = min(maxPages, doc.pageCount)
+        var pageImages: [CGImage] = []
+        for i in 0..<count {
+            guard let page = doc.page(at: i) else { continue }
+            let bounds = page.bounds(for: .mediaBox)
+            let scale = min(2.0, 1400.0 / max(1.0, bounds.width))
+            let w = max(1, Int((bounds.width * scale).rounded()))
+            let h = max(1, Int((bounds.height * scale).rounded()))
+            guard let ctx = CGContext(
+                data: nil,
+                width: w,
+                height: h,
+                bitsPerComponent: 8,
+                bytesPerRow: w * 4,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else { continue }
+            ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+            ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+            ctx.scaleBy(x: scale, y: scale)
+            page.draw(with: .mediaBox, to: ctx)
+            if let img = ctx.makeImage() { pageImages.append(img) }
+        }
+        guard !pageImages.isEmpty else { return nil }
+        let combined: CGImage?
+        if pageImages.count == 1 {
+            combined = pageImages[0]
+        } else {
+            let totalW = pageImages.map(\.width).max() ?? 1
+            let totalH = pageImages.reduce(0) { $0 + $1.height }
+            guard let ctx = CGContext(
+                data: nil,
+                width: totalW,
+                height: totalH,
+                bitsPerComponent: 8,
+                bytesPerRow: totalW * 4,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else { return nil }
+            ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+            ctx.fill(CGRect(x: 0, y: 0, width: totalW, height: totalH))
+            var y = totalH
+            for img in pageImages {
+                y -= img.height
+                ctx.draw(img, in: CGRect(x: 0, y: y, width: img.width, height: img.height))
+            }
+            combined = ctx.makeImage()
+        }
+        guard let cg = combined else { return nil }
+        return encode(cgImage: cg, format: .jpeg, quality: 0.85)
+    }
+
+    private static func analyzeQuality(cgImage: CGImage) -> (isBlurry: Bool, hasGlare: Bool, warning: String?) {
+        let w = 256
+        let h = max(1, Int((256.0 * Double(cgImage.height) / max(1.0, Double(cgImage.width))).rounded()))
+        var bytes = [UInt8](repeating: 0, count: w * h)
+        guard let ctx = CGContext(
+            data: &bytes,
+            width: w,
+            height: h,
+            bitsPerComponent: 8,
+            bytesPerRow: w,
+            space: CGColorSpaceCreateDeviceGray(),
+            bitmapInfo: 0
+        ) else {
+            return (false, false, nil)
+        }
+        ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: w, height: h))
+        var glareCount = 0
+        for b in bytes where b > 248 { glareCount += 1 }
+        var sum = 0.0
+        var sumSq = 0.0
+        var count = 0
+        if h > 2 && w > 2 {
+            for y in 1..<(h - 1) {
+                for x in 1..<(w - 1) {
+                    let idx = y * w + x
+                    let lap = 4.0 * Double(bytes[idx]) - Double(bytes[idx - 1]) - Double(bytes[idx + 1]) - Double(bytes[idx - w]) - Double(bytes[idx + w])
+                    sum += lap
+                    sumSq += lap * lap
+                    count += 1
+                }
+            }
+        }
+        let mean = count > 0 ? sum / Double(count) : 0.0
+        let variance = count > 0 ? (sumSq / Double(count)) - (mean * mean) : 0.0
+        let glareRatio = Double(glareCount) / Double(max(1, bytes.count))
+        let isBlurry = variance < 110.0
+        let hasGlare = glareRatio > 0.35
+        let warning: String?
+        if isBlurry && hasGlare {
+            warning = "Looks blurry with glare — hold steady and tilt away from light."
+        } else if isBlurry {
+            warning = "Shot looks slightly blurry — hold steady for sharper totals."
+        } else if hasGlare {
+            warning = "Bright glare detected — tilt slightly away from overhead light."
+        } else {
+            warning = nil
+        }
+        return (isBlurry, hasGlare, warning)
     }
 
     public static func prepare(
@@ -139,6 +253,7 @@ public enum ImagePrepPipeline {
             .map { String(format: "%02x", $0) }
             .joined()
         let elapsedMs = max(1, Int(((CFAbsoluteTimeGetCurrent() - startTime) * 1000.0).rounded()))
+        let qa = analyzeQuality(cgImage: cgImage)
 
         return PreparedReceiptImage(
             data: finalData,
@@ -152,7 +267,10 @@ public enum ImagePrepPipeline {
             sha256: hash,
             didAutoCrop: didAutoCrop,
             isLikelyHandwritten: inkDetected,
-            processingMilliseconds: elapsedMs
+            processingMilliseconds: elapsedMs,
+            isBlurry: qa.isBlurry,
+            hasGlare: qa.hasGlare,
+            qualityWarning: qa.warning
         )
     }
 

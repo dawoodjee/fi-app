@@ -61,7 +61,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.fi.app.ReceiptImagePrep
 import com.fi.app.core.FiLocalAI
+import com.fi.app.core.FiLocalModelManager
 import com.fi.app.core.LocalAIConfig
+import com.fi.app.core.OnDeviceModelSpec
 import com.fi.app.model.CompressionPreset
 import com.fi.app.model.ExpenseScope
 import com.fi.app.model.FiAppInfo
@@ -108,6 +110,10 @@ fun AccountScreen(store: FiStore) {
     var isTestingLocalAI by remember { mutableStateOf(false) }
     var localAIMessage by remember { mutableStateOf<String?>(null) }
     var showWhatsNew by remember { mutableStateOf(false) }
+    var showMergeVendors by remember { mutableStateOf(false) }
+    var downloadingModelId by remember { mutableStateOf<String?>(null) }
+    var downloadProgress by remember { mutableStateOf(0f) }
+    var modelTick by remember { mutableStateOf(0) }
 
     LaunchedEffect(store.activeAccountID, store.activeSession?.companyName, store.activeSession?.workspaceStage) {
         store.activeSession?.let { s ->
@@ -399,10 +405,61 @@ fun AccountScreen(store: FiStore) {
                         Text(it, style = MaterialTheme.typography.bodySmall, color = if (it.startsWith("Connected")) FiPalette.green else MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
+                Spacer(Modifier.height(12.dp))
+                HorizontalDivider(color = FiPalette.hairline())
+                Spacer(Modifier.height(10.dp))
+                Text("ON-DEVICE MODELS (GGUF)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(6.dp))
+                OnDeviceModelSpec.catalog.forEach { spec ->
+                    val installed = remember(spec.id, modelTick) { FiLocalModelManager.isInstalled(context, spec) }
+                    val isDownloading = downloadingModelId == spec.id
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("${spec.name} · ${spec.sizeMB} MB", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
+                            Text(spec.note, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            if (isDownloading) {
+                                androidx.compose.material3.LinearProgressIndicator(
+                                    progress = { downloadProgress },
+                                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
+                                )
+                            }
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        if (installed) {
+                            TextButton(onClick = {
+                                FiLocalModelManager.delete(context, spec)
+                                modelTick++
+                            }) { Text("Delete", color = FiPalette.red) }
+                        } else {
+                            OutlinedButton(
+                                enabled = downloadingModelId == null,
+                                onClick = {
+                                    downloadingModelId = spec.id
+                                    downloadProgress = 0f
+                                    scope.launch {
+                                        try {
+                                            FiLocalModelManager.download(context, spec) { p -> downloadProgress = p }
+                                            store.updateLocalAIConfig(store.localAIConfig.copy(selectedLocalModelId = spec.id))
+                                            localAIMessage = "Downloaded ${spec.name}"
+                                        } catch (e: Exception) {
+                                            localAIMessage = e.message ?: "Download failed"
+                                        } finally {
+                                            downloadingModelId = null
+                                            modelTick++
+                                        }
+                                    }
+                                }
+                            ) { Text(if (isDownloading) "${(downloadProgress * 100).toInt()}%" else "Get") }
+                        }
+                    }
+                }
             }
         }
 
-        // Categories Management
+        // Categories & Vendor Merge
         FiCard(modifier = Modifier.fillMaxWidth()) {
             Text("CATEGORIES", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(8.dp))
@@ -425,6 +482,14 @@ fun AccountScreen(store: FiStore) {
                     if (newCategory.isNotBlank()) { store.addCustomCategory(newCategory); newCategory = "" }
                 }) {
                     Icon(Icons.Outlined.Add, null, modifier = Modifier.size(16.dp))
+                }
+            }
+            if (store.knownMerchants.size >= 2) {
+                Spacer(Modifier.height(10.dp))
+                HorizontalDivider(color = FiPalette.hairline())
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(onClick = { showMergeVendors = true }, modifier = Modifier.fillMaxWidth()) {
+                    Text("Merge Duplicate Vendors")
                 }
             }
         }
@@ -679,6 +744,52 @@ fun AccountScreen(store: FiStore) {
 
     selfLink?.let { link ->
         QRDisplayDialog(title = "Link Another Device", link = link, onDismiss = { selfLink = null })
+    }
+
+    if (showMergeVendors) {
+        var targetName by remember { mutableStateOf("") }
+        val selected = remember { androidx.compose.runtime.mutableStateListOf<String>() }
+        AlertDialog(
+            onDismissRequest = { showMergeVendors = false },
+            title = { Text("Merge Vendors", fontWeight = FontWeight.SemiBold) },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text("Pick spellings to combine, then set the target name.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    store.knownMerchants.forEach { m ->
+                        val isSel = m in selected
+                        SoftChip(m, isSel, {
+                            if (isSel) selected.remove(m) else {
+                                selected.add(m)
+                                if (targetName.isBlank()) targetName = m
+                            }
+                        })
+                    }
+                    OutlinedTextField(
+                        value = targetName,
+                        onValueChange = { targetName = it },
+                        label = { Text("Target merchant name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = selected.isNotEmpty() && targetName.isNotBlank(),
+                    onClick = {
+                        scope.launch {
+                            val count = store.mergeVendors(selected.toList(), targetName)
+                            authStatus = "Merged $count receipt(s) into $targetName."
+                            showMergeVendors = false
+                        }
+                    }
+                ) { Text("Merge") }
+            },
+            dismissButton = { TextButton(onClick = { showMergeVendors = false }) { Text("Cancel") } }
+        )
     }
 
     if (showWhatsNew) {

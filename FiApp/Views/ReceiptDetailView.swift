@@ -36,6 +36,7 @@ struct ReceiptDetailView: View {
                         headerCard(receipt)
                         imagePreviewCard(receipt)
                         fieldsCard(receipt)
+                        splitsCard(receipt)
                         lineItemsCard(receipt)
                         if canSeeTechnical {
                             if let ocrText = receipt.ocrText, !ocrText.isEmpty {
@@ -403,6 +404,68 @@ struct ReceiptDetailView: View {
                     Spacer()
                 }
             }
+        }
+        .padding(16)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    private func splitsCard(_ receipt: ReceiptRecord) -> some View {
+        let totalVal = receipt.total ?? 0
+        let splitSum = receipt.splits.reduce(0) { $0 + $1.amount }
+        let remaining = totalVal - splitSum
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("SPLITS")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                if !receipt.splits.isEmpty {
+                    Text("Rem: \(ReceiptFormat.money(remaining, currency: receipt.currency))")
+                        .font(SpaceMonoFont.regular(size: 11))
+                        .foregroundStyle(abs(remaining) < 0.05 ? Color.green : Color.orange)
+                }
+            }
+            ForEach(Array(receipt.splits.enumerated()), id: \.offset) { idx, split in
+                HStack(spacing: 8) {
+                    Text(split.category)
+                        .font(.subheadline)
+                    Spacer()
+                    Button(split.scope.displayName) {
+                        var updated = receipt
+                        updated.splits[idx].scope = split.scope == .business ? .personal : .business
+                        store.recordUserAdjustment(original: receipt, updated: updated)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    Text(ReceiptFormat.money(split.amount, currency: receipt.currency))
+                        .font(SpaceMonoFont.regular(size: 12))
+                    Button {
+                        var updated = receipt
+                        updated.splits.remove(at: idx)
+                        store.recordUserAdjustment(original: receipt, updated: updated)
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            Button {
+                var updated = receipt
+                let amt = (receipt.splits.isEmpty && totalVal > 0) ? totalVal / 2.0 : max(0, remaining)
+                updated.splits.append(ReceiptSplit(
+                    category: receipt.category.isEmpty ? "Uncategorized" : receipt.category,
+                    scope: receipt.splits.isEmpty ? .personal : receipt.scope,
+                    percentage: totalVal > 0 ? ((amt / totalVal) * 1000).rounded() / 10 : 0,
+                    amount: (amt * 100).rounded() / 100
+                ))
+                store.recordUserAdjustment(original: receipt, updated: updated)
+            } label: {
+                Label("Add Split", systemImage: "plus")
+                    .font(.caption.weight(.semibold))
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.bordered)
         }
         .padding(16)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))

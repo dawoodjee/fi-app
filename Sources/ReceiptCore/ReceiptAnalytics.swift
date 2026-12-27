@@ -166,6 +166,41 @@ public struct ReceiptReport: Sendable, Equatable, Codable {
 
 /// Pure-Swift helpers for filtering, aggregating, and summarizing receipts.
 public enum ReceiptAnalytics {
+
+    /// Prefix/substring vendor autocomplete over unique historical merchant names.
+    public static func suggestVendors(query: String, merchants: [String], limit: Int = 6) -> [String] {
+        let needle = query.lowercased()
+            .components(separatedBy: CharacterSet.alphanumerics.inverted)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+        var seen = Set<String>()
+        var unique: [(norm: String, display: String)] = []
+        for raw in merchants {
+            let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            let norm = clean.lowercased()
+                .components(separatedBy: CharacterSet.alphanumerics.inverted)
+                .filter { !$0.isEmpty }
+                .joined(separator: " ")
+            if !norm.isEmpty && seen.insert(norm).inserted {
+                unique.append((norm, clean))
+            }
+        }
+        let filtered: [String]
+        if needle.isEmpty {
+            filtered = unique.map(\.display)
+        } else {
+            filtered = unique
+                .filter { $0.norm.contains(needle) && $0.norm != needle }
+                .sorted { lhs, rhs in
+                    let lStart = lhs.norm.hasPrefix(needle)
+                    let rStart = rhs.norm.hasPrefix(needle)
+                    if lStart != rStart { return lStart }
+                    return lhs.display.localizedCaseInsensitiveCompare(rhs.display) == .orderedAscending
+                }
+                .map(\.display)
+        }
+        return Array(filtered.prefix(limit))
+    }
     public static func normalizedCurrency(_ raw: String) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         return trimmed.isEmpty ? "USD" : trimmed

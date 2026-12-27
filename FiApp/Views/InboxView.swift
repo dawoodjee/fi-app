@@ -11,6 +11,7 @@ struct InboxView: View {
 
     @State private var isDropTargeted = false
     @State private var showUpdateSheet = false
+    @State private var showReviewQueue = false
 
     private var report: ReceiptReport {
         ReceiptAnalytics.buildReport(store.receipts, period: .allTime, scope: store.selectedScopeFilter)
@@ -37,6 +38,19 @@ struct InboxView: View {
                         scopePill(title: "All", icon: "tray.full", value: nil)
                         scopePill(title: "Business", icon: "briefcase", value: .business)
                         scopePill(title: "Personal", icon: "person", value: .personal)
+                        if !store.needsReviewReceipts.isEmpty {
+                            Button {
+                                showReviewQueue = true
+                            } label: {
+                                Label("Review \(store.needsReviewReceipts.count)", systemImage: "exclamationmark.circle")
+                                    .font(.caption.weight(.semibold))
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .background(Color.orange.opacity(0.14), in: Capsule())
+                                    .foregroundStyle(.orange)
+                            }
+                            .buttonStyle(.plain)
+                        }
                         Spacer()
                     }
                     .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 6, trailing: 16))
@@ -338,6 +352,9 @@ struct InboxView: View {
             #if os(macOS)
             .frame(minWidth: 340)
             #endif
+        }
+        .sheet(isPresented: $showReviewQueue) {
+            ReviewQueueSheet(store: store, initialQueue: store.needsReviewReceipts)
         }
     }
 
