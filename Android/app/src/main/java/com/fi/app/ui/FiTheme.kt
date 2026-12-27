@@ -11,12 +11,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Label
 import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.BusinessCenter
 import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material.icons.outlined.DirectionsCar
 import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.outlined.Label
 import androidx.compose.material.icons.outlined.LaptopMac
 import androidx.compose.material.icons.outlined.MedicalServices
 import androidx.compose.material.icons.outlined.Restaurant
@@ -216,7 +216,7 @@ fun categoryIcon(category: String): ImageVector {
         lower.contains("util") || lower.contains("internet") || lower.contains("power") -> Icons.Outlined.Bolt
         lower.contains("service") || lower.contains("consult") -> Icons.Outlined.BusinessCenter
         lower.contains("health") || lower.contains("med") -> Icons.Outlined.MedicalServices
-        else -> Icons.Outlined.Label
+        else -> Icons.AutoMirrored.Outlined.Label
     }
 }
 

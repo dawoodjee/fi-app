@@ -9,8 +9,6 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -42,6 +40,7 @@ import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.PieChart
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.WarningAmber
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -58,6 +57,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.VerticalDivider
@@ -94,6 +94,7 @@ import com.fi.app.ui.FiLogoBadge
 import com.fi.app.ui.FiPalette
 import com.fi.app.ui.FiTheme
 import com.fi.app.ui.InsightsScreen
+import com.fi.app.ui.MultiPageReviewDialog
 import com.fi.app.ui.PostScanPreviewSheet
 import com.fi.app.ui.ReceiptDetailPane
 import com.fi.app.ui.SoftChip
@@ -103,7 +104,6 @@ import com.fi.app.ui.categoryIcon
 import com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanning
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
@@ -142,16 +142,12 @@ private fun FiRootApp(store: FiStore) {
     var currentTab by remember { mutableStateOf(FiTab.RECEIPTS) }
     var selectedReceiptId by remember { mutableStateOf<String?>(null) }
     var postScanOutcome by remember { mutableStateOf<QuickCaptureOutcome?>(null) }
+    var duplicateOutcome by remember { mutableStateOf<QuickCaptureOutcome?>(null) }
+    var multiPageDraft by remember { mutableStateOf<List<ByteArray>?>(null) }
     var lowQualityBanner by remember { mutableStateOf<String?>(null) }
     var photoPriceMatches by remember { mutableStateOf<List<PhotoPriceMatch>>(emptyList()) }
     var photoPriceRawBytes by remember { mutableStateOf<ByteArray?>(null) }
     var priceCheckMode by remember { mutableStateOf(false) }
-    var showSplash by remember { mutableStateOf(true) }
-
-    LaunchedEffect(Unit) {
-        delay(850L)
-        showSplash = false
-    }
 
     val scannerClient = remember {
         val opts = GmsDocumentScannerOptions.Builder()
@@ -165,31 +161,42 @@ private fun FiRootApp(store: FiStore) {
 
     lateinit var launchScanner: (forPriceCheck: Boolean) -> Unit
 
+    suspend fun ingestSinglePage(raw: ByteArray) {
+        val final = store.ingestQuickCapture(raw) ?: return
+        if (final.duplicateMatch != null) {
+            duplicateOutcome = final
+            return
+        }
+        selectedReceiptId = final.record.id
+        if (store.postScanMode == PostScanBehavior.PREVIEW && final.isGoodQuality) {
+            lowQualityBanner = null
+            postScanOutcome = final
+        } else if (!final.isGoodQuality) {
+            lowQualityBanner = "Saved — image looked unclear. Try steadier light for sharper totals."
+            postScanOutcome = final
+        } else {
+            // Batch mode: immediately ready for next scan.
+            launchScanner(false)
+        }
+    }
+
     fun handleBytesList(pages: List<ByteArray>, forPriceCheck: Boolean) {
-        scope.launch {
-            if (forPriceCheck) {
-                val first = pages.firstOrNull() ?: return@launch
+        if (pages.isEmpty()) return
+        if (forPriceCheck) {
+            scope.launch {
+                val first = pages.first()
                 photoPriceRawBytes = first
                 val outcome = store.analyzePhotoForPriceCheck(first)
                 photoPriceMatches = outcome?.second.orEmpty()
-                return@launch
             }
-            var last: QuickCaptureOutcome? = null
-            for (raw in pages) {
-                store.ingestQuickCapture(raw)?.let { last = it }
-            }
-            val final = last ?: return@launch
-            selectedReceiptId = final.record.id
-            if (store.postScanMode == PostScanBehavior.PREVIEW && final.isGoodQuality) {
-                lowQualityBanner = null
-                postScanOutcome = final
-            } else if (!final.isGoodQuality) {
-                lowQualityBanner = "Saved — image looked unclear. Try steadier light for sharper totals."
-                postScanOutcome = final
-            } else {
-                // Batch mode: immediately ready for next scan.
-                launchScanner(false)
-            }
+            return
+        }
+        if (pages.size > 1) {
+            multiPageDraft = pages
+            return
+        }
+        scope.launch {
+            ingestSinglePage(pages.first())
         }
     }
 
@@ -387,28 +394,67 @@ private fun FiRootApp(store: FiStore) {
         }
     }
 
-    AnimatedVisibility(visible = showSplash, exit = fadeOut()) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(FiPalette.brandDark),
-            contentAlignment = Alignment.Center
-        ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                FiLogoBadge(size = 76.dp)
+    // Multi-page reorder/stitch dialog
+    multiPageDraft?.let { draft ->
+        MultiPageReviewDialog(
+            initialPages = draft,
+            onAddPage = {
+                multiPageDraft = null
+                launchScanner(false)
+            },
+            onStitch = { ordered ->
+                multiPageDraft = null
+                scope.launch {
+                    val stitched = ReceiptImagePrep.stitchPagesVertically(ordered)
+                    if (stitched != null) ingestSinglePage(stitched)
+                }
+            },
+            onSaveSeparately = { ordered ->
+                multiPageDraft = null
+                scope.launch {
+                    for (page in ordered) ingestSinglePage(page)
+                }
+            },
+            onDismiss = { multiPageDraft = null }
+        )
+    }
+
+    // Duplicate warning dialog
+    duplicateOutcome?.let { dupRes ->
+        val dup = dupRes.duplicateMatch
+        AlertDialog(
+            onDismissRequest = {
+                store.discardPendingCapture(dupRes)
+                duplicateOutcome = null
+            },
+            title = { Text("Possible Duplicate", fontWeight = FontWeight.SemiBold) },
+            text = {
                 Text(
-                    text = FiAppInfo.VERSION,
-                    fontFamily = SpaceMonoRegularFamily,
-                    fontSize = 13.sp,
-                    color = FiPalette.brandInk.copy(alpha = 0.72f)
+                    if (dup != null) {
+                        "${dup.reason}: matches ${dup.merchant}${dup.total?.let { " (${FiFormat.money(it, dupRes.record.currency)})" }.orEmpty()}."
+                    } else {
+                        "This photo looks like an existing receipt."
+                    }
                 )
-                Text(
-                    text = "Made by ${FiAppInfo.AUTHOR_NAME}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = FiPalette.brandInk.copy(alpha = 0.56f)
-                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    store.commitPendingCapture(dupRes)
+                    selectedReceiptId = dupRes.record.id
+                    duplicateOutcome = null
+                }) {
+                    Text("Keep Anyway")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    store.discardPendingCapture(dupRes)
+                    duplicateOutcome = null
+                }) {
+                    Text("Discard")
+                }
             }
-        }
+        )
     }
 
     // Post-scan preview modal

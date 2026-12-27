@@ -14,8 +14,8 @@ import java.util.UUID
  * Versioning format: `0.<minor>.<x>` for releases, `0.<minor>.<x>.<y>` only for debug versions (`y > 0`), no `v` prefix.
  */
 object FiAppInfo {
-    const val MINOR = 3
-    const val IMPROVEMENT = 1
+    const val MINOR = 4
+    const val IMPROVEMENT = 0
     const val DEBUG = 0
     val VERSION: String = if (DEBUG > 0) "0.$MINOR.$IMPROVEMENT.$DEBUG" else "0.$MINOR.$IMPROVEMENT"
     const val AUTHOR_NAME = "Adam Dawoodjee"

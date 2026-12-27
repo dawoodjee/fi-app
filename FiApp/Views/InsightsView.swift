@@ -112,6 +112,7 @@ struct InsightsView: View {
                 filterControlsCard
                 heroSpendCard
                 monthlyBudgetCard
+                recurringBillsCard
                 priceComparisonCard
                 scopeSplitCard
                 categoriesCard
@@ -393,7 +394,12 @@ struct InsightsView: View {
                                 .monospacedDigit()
                         }
                         ProgressView(value: min(1.0, max(0.0, status.usageRatio)))
-                            .tint(status.isOverBudget ? .red : (status.usageRatio > 0.8 ? .orange : .primary))
+                            .tint(status.isOverBudget ? .red : (status.isPaceWarning || status.usageRatio > 0.8 ? .orange : .primary))
+                        if let msg = status.paceMessage, status.isPaceWarning {
+                            Label(msg, systemImage: "exclamationmark.triangle")
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(.orange)
+                        }
                     }
                 }
                 ForEach(status.categoryStatuses.prefix(4)) { cat in
@@ -404,17 +410,74 @@ struct InsightsView: View {
                             Spacer()
                             Text("\(ReceiptFormat.money(cat.spent, currency: status.currency)) / \(ReceiptFormat.money(cat.limit, currency: status.currency))")
                                 .font(.caption2)
-                                .foregroundStyle(cat.isOverBudget ? .red : .secondary)
+                                .foregroundStyle(cat.isOverBudget ? .red : (cat.isPaceWarning ? .orange : .secondary))
                                 .monospacedDigit()
                         }
                         ProgressView(value: min(1.0, max(0.0, cat.usageRatio)))
-                            .tint(cat.isOverBudget ? .red : .primary.opacity(0.75))
+                            .tint(cat.isOverBudget ? .red : (cat.isPaceWarning ? .orange : .primary.opacity(0.75)))
+                        if let msg = cat.paceMessage, cat.isPaceWarning {
+                            Text(msg)
+                                .font(.caption2)
+                                .foregroundStyle(.orange)
+                        }
                     }
                 }
             } else {
                 Text("Set monthly limits.")
                     .font(.caption)
                     .foregroundStyle(.tertiary)
+            }
+        }
+        .padding(18)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.75)
+        )
+    }
+
+    private var recurringBillsCard: some View {
+        let bills = ReceiptAnalytics.detectRecurringBills(from: store.receipts, currency: report.activeCurrency)
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label("Recurring Bills", systemImage: "repeat")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .textCase(.uppercase)
+                FiInfoTip(text: "Merchants billed in 2+ distinct months with similar totals (±15%).")
+                Spacer()
+                if !bills.isEmpty {
+                    Text("\(bills.count)")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            if bills.isEmpty {
+                Text("No recurring bills detected yet.")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+            } else {
+                ForEach(bills.prefix(6)) { bill in
+                    HStack(spacing: 10) {
+                        Image(systemName: ReceiptCategories.iconName(for: bill.category))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .frame(width: 24, height: 24)
+                            .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(bill.merchant)
+                                .font(.subheadline.weight(.medium))
+                            Text("~\(bill.cadenceDays)d · \(bill.occurrences)× · Next \(bill.nextExpectedDate.formatted(date: .abbreviated, time: .omitted))")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Text(ReceiptFormat.money(bill.averageAmount, currency: bill.currency))
+                            .font(.subheadline.weight(.semibold))
+                            .monospacedDigit()
+                    }
+                }
             }
         }
         .padding(18)

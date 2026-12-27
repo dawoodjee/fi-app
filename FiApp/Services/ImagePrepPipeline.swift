@@ -367,6 +367,48 @@ public enum ImagePrepPipeline {
         return data as Data
     }
 
+    /// Lowercase SHA-256 hex digest of raw image bytes.
+    public static func sha256Hex(of data: Data) -> String {
+        let digest = SHA256.hash(data: data)
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// Stitches multiple scanned receipt/invoice pages vertically into one continuous JPEG.
+    public static func stitchPagesVertically(_ pages: [Data], maxWidth: CGFloat = 1400) -> Data? {
+        let decoded = pages.compactMap { loadDownsampledCIImage(from: $0, maxPixelSize: Int(maxWidth)) ?? CIImage(data: $0) }
+        guard !decoded.isEmpty else { return nil }
+        if decoded.count == 1 { return pages.first }
+
+        let separator: CGFloat = 12
+        let scaled: [CIImage] = decoded.map { raw in
+            let w = max(1, raw.extent.width)
+            let targetW = min(maxWidth, w)
+            let scale = targetW / w
+            let normalized = raw.transformed(by: CGAffineTransform(translationX: -raw.extent.origin.x, y: -raw.extent.origin.y))
+            return normalized.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        }
+
+        let canvasWidth = scaled.map { $0.extent.width }.max() ?? maxWidth
+        let totalHeight = scaled.reduce(CGFloat(0)) { $0 + $1.extent.height } + separator * CGFloat(max(0, scaled.count - 1))
+
+        var composed = CIImage(color: CIColor.white).cropped(to: CGRect(x: 0, y: 0, width: canvasWidth, height: totalHeight))
+        var cursorY = totalHeight
+        for page in scaled {
+            let h = page.extent.height
+            let w = page.extent.width
+            cursorY -= h
+            let xOffset = (canvasWidth - w) / 2.0
+            let positioned = page.transformed(by: CGAffineTransform(translationX: xOffset, y: cursorY))
+            composed = positioned.composited(over: composed)
+            cursorY -= separator
+        }
+
+        guard let cg = context.createCGImage(composed, from: CGRect(x: 0, y: 0, width: canvasWidth, height: totalHeight)) else {
+            return nil
+        }
+        return encode(cgImage: cg, format: .jpeg, quality: 0.80)
+    }
+
     public static func platformImage(from data: Data) -> PlatformImage? {
         #if canImport(UIKit)
         return UIImage(data: data)

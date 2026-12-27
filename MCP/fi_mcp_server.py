@@ -31,13 +31,14 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+import calendar
 from collections import defaultdict
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 SERVER_NAME = "fi-receipts"
-SERVER_VERSION = "0.3.1"
+SERVER_VERSION = "0.4.0"
 SUPPORTED_PROTOCOLS = ("2025-03-26", "2024-11-05")
 DEFAULT_SITE_URL = "https://fi.bantoo.app"
 CONFIG_PATH = Path.home() / ".config" / "fi" / "config.json"
@@ -854,23 +855,114 @@ class FiMCPServer:
             profile = self.client.me()
             budgets = profile.get("budgets")
             if isinstance(budgets, dict) and budgets:
+                now = datetime.now()
+                days_in_month = calendar.monthrange(now.year, now.month)[1]
+                day_of_month = now.day
                 budget_status: dict[str, Any] = {}
+                pace_warnings: list[dict[str, Any]] = []
                 for cur, b_cfg in budgets.items():
                     if not isinstance(b_cfg, dict):
                         continue
                     limit = float(b_cfg.get("monthlyLimit") or 0)
                     spent = float(by_currency.get(cur, 0.0))
                     if limit > 0:
+                        projected = round((spent / max(day_of_month, 1)) * days_in_month, 2) if day_of_month >= 3 else 0.0
+                        is_pace_warning = bool(day_of_month >= 3 and spent <= limit and projected > limit)
                         budget_status[cur] = {
                             "monthlyLimit": round(limit, 2),
                             "spent": round(spent, 2),
                             "remaining": round(limit - spent, 2),
                             "usagePercent": round((spent / limit) * 100.0, 1),
+                            "projectedMonthEnd": projected,
+                            "isPaceWarning": is_pace_warning,
                         }
+                        if is_pace_warning:
+                            pace_warnings.append(
+                                {
+                                    "currency": cur,
+                                    "category": "Monthly Total",
+                                    "projectedMonthEnd": projected,
+                                    "limit": round(limit, 2),
+                                    "message": f"At this pace, {cur} spend hits {projected:,.0f} by month end (limit {limit:,.0f}).",
+                                }
+                            )
+                    cat_limits = b_cfg.get("categoryLimits") or {}
+                    cur_cats = (currencies_detail.get(cur) or {}).get("totals_by_category") or {}
+                    if isinstance(cat_limits, dict):
+                        for cat_name, cat_limit_raw in cat_limits.items():
+                            c_limit = float(cat_limit_raw or 0)
+                            c_spent = float(cur_cats.get(cat_name, 0.0))
+                            if c_limit > 0 and day_of_month >= 3:
+                                c_proj = round((c_spent / max(day_of_month, 1)) * days_in_month, 2)
+                                if c_spent <= c_limit and c_proj > c_limit:
+                                    pace_warnings.append(
+                                        {
+                                            "currency": cur,
+                                            "category": cat_name,
+                                            "projectedMonthEnd": c_proj,
+                                            "limit": round(c_limit, 2),
+                                            "message": f"At this pace, {cat_name} hits {c_proj:,.0f} by month end (limit {c_limit:,.0f}).",
+                                        }
+                                    )
                 if budget_status:
                     report["budgets"] = budget_status
+                if pace_warnings:
+                    report["budget_pace_warnings"] = pace_warnings
         except Exception:
             pass
+
+        # Detect recurring bills (merchants appearing in >=2 distinct months with totals within +-15%)
+        bill_buckets: dict[tuple[str, str], list[tuple[datetime, float, str]]] = defaultdict(list)
+        for r in items:
+            merch = str(r.get("merchant") or "").strip()
+            total_val = float(r.get("total") or 0.0)
+            date_str = str(r.get("transactionDate") or "")[:10]
+            if not merch or total_val <= 0 or len(date_str) < 10:
+                continue
+            try:
+                dt = datetime.strptime(date_str, "%Y-%m-%d")
+            except ValueError:
+                continue
+            cur = str(r.get("currency") or "USD").strip().upper() or "USD"
+            cat = str(r.get("category") or "Uncategorized")
+            norm = " ".join(merch.lower().split())
+            bill_buckets[(norm, cur)].append((dt, total_val, cat))
+
+        recurring_bills: list[dict[str, Any]] = []
+        for (norm, cur), entries in bill_buckets.items():
+            months = {(e[0].year, e[0].month) for e in entries}
+            if len(months) < 2:
+                continue
+            amounts = [e[1] for e in entries]
+            avg_amt = sum(amounts) / len(amounts)
+            if avg_amt <= 0 or any(abs(a - avg_amt) / avg_amt > 0.15 for a in amounts):
+                continue
+            entries_sorted = sorted(entries, key=lambda e: e[0])
+            diffs = [
+                max(1, (entries_sorted[i][0] - entries_sorted[i - 1][0]).days)
+                for i in range(1, len(entries_sorted))
+            ]
+            cadence_days = round(sum(diffs) / len(diffs))
+            last_dt = entries_sorted[-1][0]
+            next_dt = last_dt + timedelta(days=cadence_days)
+            display_merch = next(
+                (str(r.get("merchant") or "").strip() for r in items if " ".join(str(r.get("merchant") or "").lower().split()) == norm),
+                norm.title(),
+            )
+            recurring_bills.append(
+                {
+                    "merchant": display_merch,
+                    "category": entries_sorted[-1][2],
+                    "currency": cur,
+                    "averageAmount": round(avg_amt, 2),
+                    "occurrences": len(entries_sorted),
+                    "lastDate": last_dt.strftime("%Y-%m-%d"),
+                    "cadenceDays": cadence_days,
+                    "nextExpectedDate": next_dt.strftime("%Y-%m-%d"),
+                }
+            )
+        recurring_bills.sort(key=lambda b: (b["occurrences"], b["averageAmount"]), reverse=True)
+        report["recurring_bills"] = recurring_bills
         return self._text_content(report)
 
     def _tool_price_comparison(self, args: dict[str, Any]) -> dict[str, Any]:

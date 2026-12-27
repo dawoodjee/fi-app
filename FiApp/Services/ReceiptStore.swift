@@ -17,6 +17,26 @@ public struct QuickCaptureResult: Sendable {
     public let isGoodQuality: Bool
     public let mathVerified: Bool
     public let isHandwritten: Bool
+    public let duplicateMatch: DuplicateMatch?
+    public let pendingImageData: Data?
+
+    public init(
+        record: ReceiptRecord,
+        qualityScore: Double,
+        isGoodQuality: Bool,
+        mathVerified: Bool,
+        isHandwritten: Bool,
+        duplicateMatch: DuplicateMatch? = nil,
+        pendingImageData: Data? = nil
+    ) {
+        self.record = record
+        self.qualityScore = qualityScore
+        self.isGoodQuality = isGoodQuality
+        self.mathVerified = mathVerified
+        self.isHandwritten = isHandwritten
+        self.duplicateMatch = duplicateMatch
+        self.pendingImageData = pendingImageData
+    }
 }
 
 /// Central observable state for Fi supporting:
@@ -264,7 +284,8 @@ public final class ReceiptStore {
         rawData: Data,
         scope: ExpenseScope? = nil,
         documentType: DocumentType = .receipt,
-        note: String = ""
+        note: String = "",
+        allowDuplicate: Bool = false
     ) async -> QuickCaptureResult? {
         isProcessingQuickCapture = true
         defer { isProcessingQuickCapture = false }
@@ -356,6 +377,19 @@ public final class ReceiptStore {
             createdAt: Date()
         )
         ReceiptQuickParser.apply(parsed, to: &record)
+
+        if !allowDuplicate, let dup = ReceiptAnalytics.findDuplicate(candidate: record, imageSha256: prepared.sha256, existing: receipts) {
+            return QuickCaptureResult(
+                record: record,
+                qualityScore: parsed.qualityScore,
+                isGoodQuality: parsed.isGoodQuality,
+                mathVerified: parsed.mathVerified,
+                isHandwritten: record.isHandwritten,
+                duplicateMatch: dup,
+                pendingImageData: prepared.data
+            )
+        }
+
         addReceipt(record, imageData: prepared.data)
 
         return QuickCaptureResult(
@@ -365,6 +399,12 @@ public final class ReceiptStore {
             mathVerified: parsed.mathVerified,
             isHandwritten: record.isHandwritten
         )
+    }
+
+    /// Commits a previously held duplicate scan when the user chooses "Keep Anyway".
+    public func commitPendingCapture(_ result: QuickCaptureResult) {
+        guard let imageData = result.pendingImageData else { return }
+        addReceipt(result.record, imageData: imageData)
     }
 
     /// Analyze a shelf-tag / quote / receipt photo for instant price comparison without cluttering expenses.

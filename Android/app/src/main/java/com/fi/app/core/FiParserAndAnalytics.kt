@@ -4,6 +4,7 @@ import com.fi.app.model.CurrencyBudget
 import com.fi.app.model.DocumentType
 import com.fi.app.model.ExpenseScope
 import com.fi.app.model.FiDates
+import com.fi.app.model.FiFormat
 import com.fi.app.model.LineItem
 import com.fi.app.model.ReceiptCategories
 import com.fi.app.model.ReceiptRecord
@@ -483,7 +484,14 @@ data class ReceiptReport(
         get() = currencySummaries.firstOrNull { it.currency == activeCurrency } ?: CurrencySpendSummary.empty(activeCurrency)
 }
 
-data class CategoryBudgetStatus(val category: String, val limit: Double, val spent: Double) {
+data class CategoryBudgetStatus(
+    val category: String,
+    val limit: Double,
+    val spent: Double,
+    val projectedMonthEnd: Double = 0.0,
+    val isPaceWarning: Boolean = false,
+    val paceMessage: String? = null
+) {
     val remaining: Double get() = limit - spent
     val usageRatio: Double get() = if (limit > 0) spent / limit else 0.0
     val isOverBudget: Boolean get() = limit > 0 && spent > limit
@@ -493,12 +501,34 @@ data class BudgetStatus(
     val currency: String,
     val monthlyLimit: Double,
     val spent: Double,
-    val categoryStatuses: List<CategoryBudgetStatus>
+    val categoryStatuses: List<CategoryBudgetStatus>,
+    val projectedMonthEnd: Double = 0.0,
+    val isPaceWarning: Boolean = false,
+    val paceMessage: String? = null
 ) {
     val remaining: Double get() = monthlyLimit - spent
     val usageRatio: Double get() = if (monthlyLimit > 0) spent / monthlyLimit else 0.0
     val isOverBudget: Boolean get() = monthlyLimit > 0 && spent > monthlyLimit
 }
+
+data class DuplicateMatch(
+    val existingReceiptId: String,
+    val merchant: String,
+    val total: Double?,
+    val dateIso: String,
+    val reason: String
+)
+
+data class RecurringBill(
+    val merchant: String,
+    val category: String,
+    val currency: String,
+    val averageAmount: Double,
+    val occurrences: Int,
+    val lastDateIso: String,
+    val cadenceDays: Int,
+    val nextExpectedDateIso: String
+)
 
 data class PriceObservation(
     val merchant: String,
@@ -643,15 +673,125 @@ object FiAnalytics {
         )
     }
 
-    fun evaluateBudget(summary: CurrencySpendSummary, budget: CurrencyBudget?): BudgetStatus? {
+    fun findDuplicate(
+        candidate: ReceiptRecord,
+        imageSha256: String? = null,
+        existing: List<ReceiptRecord>
+    ): DuplicateMatch? {
+        val digest = (imageSha256 ?: candidate.asset?.sha256).orEmpty().trim().lowercase(Locale.ROOT)
+        if (digest.isNotEmpty()) {
+            val hit = existing.firstOrNull {
+                it.id != candidate.id && it.asset?.sha256?.trim()?.lowercase(Locale.ROOT) == digest
+            }
+            if (hit != null) {
+                return DuplicateMatch(hit.id, hit.displayTitle, hit.total, hit.transactionDate, "Same photo")
+            }
+        }
+        val normMerchant = normalizeItemName(candidate.merchant)
+        val candTotal = candidate.total ?: return null
+        if (normMerchant.isEmpty() || candTotal <= 0) return null
+        val candDay = candidate.transactionDate.take(10)
+        val tolerance = maxOf(0.01, candTotal * 0.01)
+
+        val hit = existing.firstOrNull { other ->
+            val otherTotal = other.total ?: return@firstOrNull false
+            other.id != candidate.id &&
+                otherTotal > 0 &&
+                normalizeItemName(other.merchant) == normMerchant &&
+                other.transactionDate.take(10) == candDay &&
+                abs(otherTotal - candTotal) <= tolerance
+        } ?: return null
+        return DuplicateMatch(hit.id, hit.displayTitle, hit.total, hit.transactionDate, "Same merchant, date & total")
+    }
+
+    fun evaluateBudget(
+        summary: CurrencySpendSummary,
+        budget: CurrencyBudget?,
+        now: LocalDate = LocalDate.now()
+    ): BudgetStatus? {
         if (budget == null) return null
         val activeCats = budget.categoryLimits.filter { it.value > 0 }
         if (budget.monthlyLimit <= 0 && activeCats.isEmpty()) return null
+
+        val dayOfMonth = maxOf(1, now.dayOfMonth)
+        val daysInMonth = now.lengthOfMonth()
+
         val spentMap = summary.categoryTotals.associate { it.category.lowercase(Locale.ROOT) to it.amount }
         val catStatuses = activeCats.map { (cat, limit) ->
-            CategoryBudgetStatus(cat, limit, spentMap[cat.lowercase(Locale.ROOT)] ?: 0.0)
+            val spent = spentMap[cat.lowercase(Locale.ROOT)] ?: 0.0
+            val proj = if (dayOfMonth >= 3) (spent / dayOfMonth.toDouble()) * daysInMonth.toDouble() else 0.0
+            val isPace = dayOfMonth >= 3 && spent <= limit && proj > limit
+            val msg = if (isPace) "At this pace, $cat hits ${FiFormat.money(round(proj), summary.currency)}" else null
+            CategoryBudgetStatus(cat, limit, spent, round2(proj), isPace, msg)
         }.sortedByDescending { it.usageRatio }
-        return BudgetStatus(summary.currency, budget.monthlyLimit, summary.totalSpend, catStatuses)
+
+        val totalProj = if (budget.monthlyLimit > 0 && dayOfMonth >= 3) {
+            (summary.totalSpend / dayOfMonth.toDouble()) * daysInMonth.toDouble()
+        } else 0.0
+        val isTotalPace = budget.monthlyLimit > 0 && dayOfMonth >= 3 && summary.totalSpend <= budget.monthlyLimit && totalProj > budget.monthlyLimit
+        val totalMsg = if (isTotalPace) "At this pace, total hits ${FiFormat.money(round(totalProj), summary.currency)} by month end" else null
+
+        return BudgetStatus(
+            currency = summary.currency,
+            monthlyLimit = budget.monthlyLimit,
+            spent = summary.totalSpend,
+            categoryStatuses = catStatuses,
+            projectedMonthEnd = round2(totalProj),
+            isPaceWarning = isTotalPace,
+            paceMessage = totalMsg
+        )
+    }
+
+    fun detectRecurringBills(
+        receipts: List<ReceiptRecord>,
+        currency: String? = null
+    ): List<RecurringBill> {
+        val targetCur = currency?.trim()?.uppercase(Locale.ROOT)?.takeIf { it.isNotEmpty() && it != "ALL" }
+        data class Entry(val date: LocalDate, val total: Double, val category: String)
+        val buckets = mutableMapOf<String, Pair<String, MutableList<Entry>>>()
+
+        for (r in receipts) {
+            val tot = r.total ?: continue
+            if (tot <= 0) continue
+            val merch = r.merchant.trim()
+            val norm = normalizeItemName(merch)
+            if (norm.isEmpty()) continue
+            val cur = normalizedCurrency(r.currency)
+            if (targetCur != null && cur != targetCur) continue
+            val date = try {
+                LocalDate.parse(r.transactionDate.take(10))
+            } catch (_: Throwable) { continue }
+            buckets.getOrPut("$cur|$norm") { merch to mutableListOf() }.second.add(Entry(date, tot, r.category))
+        }
+
+        val out = mutableListOf<RecurringBill>()
+        for ((key, pair) in buckets) {
+            val cur = key.substringBefore('|')
+            val entries = pair.second.sortedBy { it.date }
+            val distinctMonths = entries.map { it.date.year * 100 + it.date.monthValue }.toSet()
+            if (distinctMonths.size < 2) continue
+            val avg = entries.map { it.total }.average()
+            if (avg <= 0 || entries.any { abs(it.total - avg) / avg > 0.15 }) continue
+            val diffs = (1 until entries.size).map {
+                maxOf(1L, java.time.temporal.ChronoUnit.DAYS.between(entries[it - 1].date, entries[it].date))
+            }
+            val cadence = if (diffs.isEmpty()) 30 else round(diffs.average()).toInt()
+            val last = entries.last()
+            val nextDate = last.date.plusDays(cadence.toLong())
+            out.add(
+                RecurringBill(
+                    merchant = pair.first,
+                    category = last.category,
+                    currency = cur,
+                    averageAmount = round2(avg),
+                    occurrences = entries.size,
+                    lastDateIso = last.date.toString(),
+                    cadenceDays = cadence,
+                    nextExpectedDateIso = nextDate.toString()
+                )
+            )
+        }
+        return out.sortedWith(compareByDescending<RecurringBill> { it.occurrences }.thenByDescending { it.averageAmount })
     }
 
     fun normalizeItemName(raw: String): String =

@@ -59,9 +59,10 @@ struct RootNavigationView: View {
     @State private var showScanner = false
     @State private var showFileImporter = false
     @State private var postScanResult: QuickCaptureResult?
+    @State private var pendingDuplicateResult: QuickCaptureResult?
+    @State private var multiPageDraft: [Data]?
     @State private var lowQualityBanner: String?
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
-    @State private var showSplash = true
 
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -89,19 +90,6 @@ struct RootNavigationView: View {
                 compactLayout
             }
         }
-        .overlay {
-            if showSplash {
-                FiSplashOverlay()
-                    .transition(.opacity)
-                    .zIndex(99)
-            }
-        }
-        .task {
-            try? await Task.sleep(for: .milliseconds(850))
-            withAnimation(.easeOut(duration: 0.35)) {
-                showSplash = false
-            }
-        }
         .sheet(isPresented: $showScanner) {
             DocumentScannerView(
                 onScan: { pages in
@@ -110,6 +98,58 @@ struct RootNavigationView: View {
                 },
                 onCancel: { showScanner = false }
             )
+        }
+        .sheet(item: Binding(
+            get: { multiPageDraft.map { MultiPageWrapper(pages: $0) } },
+            set: { if $0 == nil { multiPageDraft = nil } }
+        )) { wrapper in
+            MultiPageReviewSheet(
+                pages: wrapper.pages,
+                onAddPage: {
+                    multiPageDraft = nil
+                    triggerScan()
+                },
+                onStitch: { ordered in
+                    multiPageDraft = nil
+                    Task {
+                        if let stitched = ImagePrepPipeline.stitchPagesVertically(ordered) {
+                            await ingestSinglePage(stitched)
+                        }
+                    }
+                },
+                onSaveSeparately: { ordered in
+                    multiPageDraft = nil
+                    Task {
+                        for page in ordered {
+                            await ingestSinglePage(page)
+                        }
+                    }
+                },
+                onCancel: { multiPageDraft = nil }
+            )
+        }
+        .alert(
+            "Possible Duplicate",
+            isPresented: Binding(
+                get: { pendingDuplicateResult != nil },
+                set: { if !$0 { pendingDuplicateResult = nil } }
+            ),
+            presenting: pendingDuplicateResult
+        ) { dupResult in
+            Button("Keep Anyway") {
+                store.commitPendingCapture(dupResult)
+                selectedReceiptID = dupResult.record.id
+                pendingDuplicateResult = nil
+            }
+            Button("Discard", role: .destructive) {
+                pendingDuplicateResult = nil
+            }
+        } message: { dupResult in
+            if let dup = dupResult.duplicateMatch {
+                Text("\(dup.reason): matches \(dup.merchant)\(dup.total.map { " (\(ReceiptFormat.money($0, currency: dupResult.record.currency)))" } ?? "").")
+            } else {
+                Text("This photo looks like an existing receipt.")
+            }
         }
         .sheet(item: Binding(
             get: { postScanResult.map { PostScanWrapper(result: $0) } },
@@ -169,33 +209,40 @@ struct RootNavigationView: View {
     }
 
     private func handleScannedPages(_ pages: [Data]) {
+        guard !pages.isEmpty else { return }
+        if pages.count > 1 {
+            multiPageDraft = pages
+            return
+        }
         Task {
-            var lastResult: QuickCaptureResult?
-            for raw in pages {
-                if let res = await store.ingestQuickCapture(rawData: raw) {
-                    lastResult = res
-                }
-            }
-            guard let final = lastResult else { return }
-            selectedReceiptID = final.record.id
+            await ingestSinglePage(pages[0])
+        }
+    }
 
-            // Quality-gated routing (A on good quality + preview mode; B on poor quality or batch mode).
-            if store.postScanMode == .preview && final.isGoodQuality {
-                lowQualityBanner = nil
-                postScanResult = final
-            } else if !final.isGoodQuality {
-                lowQualityBanner = "Saved — image looked unclear. Try steadier light for sharper totals."
-                #if canImport(UIKit) && canImport(VisionKit) && !targetEnvironment(simulator)
-                showScanner = true
-                #else
-                postScanResult = final
-                #endif
-            } else {
-                // Continuous / Batch mode: keep user ready to scan the next receipt immediately.
-                #if canImport(UIKit) && canImport(VisionKit) && !targetEnvironment(simulator)
-                showScanner = true
-                #endif
-            }
+    private func ingestSinglePage(_ raw: Data) async {
+        guard let final = await store.ingestQuickCapture(rawData: raw) else { return }
+        if final.duplicateMatch != nil {
+            pendingDuplicateResult = final
+            return
+        }
+        selectedReceiptID = final.record.id
+
+        // Quality-gated routing (A on good quality + preview mode; B on poor quality or batch mode).
+        if store.postScanMode == .preview && final.isGoodQuality {
+            lowQualityBanner = nil
+            postScanResult = final
+        } else if !final.isGoodQuality {
+            lowQualityBanner = "Saved — image looked unclear. Try steadier light for sharper totals."
+            #if canImport(UIKit) && canImport(VisionKit) && !targetEnvironment(simulator)
+            showScanner = true
+            #else
+            postScanResult = final
+            #endif
+        } else {
+            // Continuous / Batch mode: keep user ready to scan the next receipt immediately.
+            #if canImport(UIKit) && canImport(VisionKit) && !targetEnvironment(simulator)
+            showScanner = true
+            #endif
         }
     }
 
@@ -335,23 +382,9 @@ struct RootNavigationView: View {
     }
 }
 
-private struct FiSplashOverlay: View {
-    var body: some View {
-        ZStack {
-            Color(red: 0.067, green: 0.067, blue: 0.075)
-                .ignoresSafeArea()
-            VStack(spacing: 14) {
-                FiLogoBadge(size: 72)
-                Text(FiAppInfo.version)
-                    .font(SpaceMonoFont.regular(size: 13))
-                    .foregroundStyle(Color.white.opacity(0.68))
-                Text("Made by \(FiAppInfo.authorName)")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(Color.white.opacity(0.55))
-            }
-        }
-        .allowsHitTesting(false)
-    }
+private struct MultiPageWrapper: Identifiable {
+    let id = UUID()
+    let pages: [Data]
 }
 
 private struct PostScanWrapper: Identifiable {

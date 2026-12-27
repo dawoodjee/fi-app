@@ -5,6 +5,7 @@ import android.os.Build
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.fi.app.core.DuplicateMatch
 import com.fi.app.core.FiAnalytics
 import com.fi.app.core.FiQuickParser
 import com.fi.app.core.PhotoPriceMatch
@@ -50,7 +51,9 @@ data class QuickCaptureOutcome(
     val qualityScore: Double,
     val isGoodQuality: Boolean,
     val mathVerified: Boolean,
-    val isHandwritten: Boolean
+    val isHandwritten: Boolean,
+    val duplicateMatch: DuplicateMatch? = null,
+    val pendingFile: File? = null
 )
 
 class FiStore(private val context: Context) {
@@ -170,7 +173,8 @@ class FiStore(private val context: Context) {
         rawBytes: ByteArray,
         overrideScope: ExpenseScope? = null,
         documentType: DocumentType = DocumentType.RECEIPT,
-        filterOverride: ImageFilterMode? = null
+        filterOverride: ImageFilterMode? = null,
+        allowDuplicate: Boolean = false
     ): QuickCaptureOutcome? {
         isProcessingCapture = true
         return try {
@@ -259,6 +263,22 @@ class FiStore(private val context: Context) {
                 asset = asset
             )
             record = FiQuickParser.apply(parsed, record)
+
+            if (!allowDuplicate) {
+                val dup = FiAnalytics.findDuplicate(record, prep.sha256, receipts)
+                if (dup != null) {
+                    return QuickCaptureOutcome(
+                        record = record,
+                        qualityScore = parsed.qualityScore,
+                        isGoodQuality = parsed.isGoodQuality,
+                        mathVerified = parsed.mathVerified,
+                        isHandwritten = record.isHandwritten,
+                        duplicateMatch = dup,
+                        pendingFile = savedFile
+                    )
+                }
+            }
+
             addReceipt(record)
 
             QuickCaptureOutcome(
@@ -271,6 +291,14 @@ class FiStore(private val context: Context) {
         } finally {
             isProcessingCapture = false
         }
+    }
+
+    fun commitPendingCapture(outcome: QuickCaptureOutcome) {
+        addReceipt(outcome.record)
+    }
+
+    fun discardPendingCapture(outcome: QuickCaptureOutcome) {
+        outcome.pendingFile?.delete()
     }
 
     suspend fun analyzePhotoForPriceCheck(rawBytes: ByteArray): Pair<QuickParsedReceipt, List<PhotoPriceMatch>>? {

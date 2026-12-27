@@ -163,10 +163,14 @@ fun InsightsScreen(
                     Spacer(Modifier.height(6.dp))
                     LinearProgressIndicator(
                         progress = { budgetStatus.usageRatio.toFloat().coerceIn(0f, 1f) },
-                        color = if (budgetStatus.isOverBudget) FiPalette.red else if (budgetStatus.usageRatio > 0.8) FiPalette.orange else MaterialTheme.colorScheme.primary,
+                        color = if (budgetStatus.isOverBudget) FiPalette.red else if (budgetStatus.isPaceWarning || budgetStatus.usageRatio > 0.8) FiPalette.orange else MaterialTheme.colorScheme.primary,
                         trackColor = FiPalette.subtleFill(),
                         modifier = Modifier.fillMaxWidth().height(7.dp).clip(RoundedCornerShape(4.dp))
                     )
+                    if (budgetStatus.isPaceWarning && budgetStatus.paceMessage != null) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(budgetStatus.paceMessage, style = MaterialTheme.typography.labelSmall, color = FiPalette.orange, fontWeight = FontWeight.Medium)
+                    }
                 }
                 budgetStatus.categoryStatuses.take(4).forEach { cs ->
                     Spacer(Modifier.height(10.dp))
@@ -178,19 +182,61 @@ fun InsightsScreen(
                             "${FiFormat.money(cs.spent, budgetStatus.currency)} / ${FiFormat.money(cs.limit, budgetStatus.currency)}",
                             fontFamily = SpaceMonoRegularFamily,
                             fontSize = 11.sp,
-                            color = if (cs.isOverBudget) FiPalette.red else MaterialTheme.colorScheme.onSurfaceVariant
+                            color = if (cs.isOverBudget) FiPalette.red else if (cs.isPaceWarning) FiPalette.orange else MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                     Spacer(Modifier.height(4.dp))
                     LinearProgressIndicator(
                         progress = { cs.usageRatio.toFloat().coerceIn(0f, 1f) },
-                        color = if (cs.isOverBudget) FiPalette.red else MaterialTheme.colorScheme.primary.copy(alpha = 0.72f),
+                        color = if (cs.isOverBudget) FiPalette.red else if (cs.isPaceWarning) FiPalette.orange else MaterialTheme.colorScheme.primary.copy(alpha = 0.72f),
                         trackColor = FiPalette.subtleFill(),
                         modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp))
                     )
+                    if (cs.isPaceWarning && cs.paceMessage != null) {
+                        Spacer(Modifier.height(2.dp))
+                        Text(cs.paceMessage, style = MaterialTheme.typography.labelSmall, color = FiPalette.orange)
+                    }
                 }
             } else {
                 Text("Set monthly limits.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+
+        // Recurring Bills card
+        val recurringBills = remember(store.receipts, report.activeCurrency) {
+            FiAnalytics.detectRecurringBills(store.receipts, report.activeCurrency)
+        }
+        FiCard(modifier = Modifier.fillMaxWidth()) {
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("RECURRING BILLS", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.width(6.dp))
+                FiInfoTip("Merchants billed in 2+ distinct months with similar totals (±15%).")
+                Spacer(Modifier.weight(1f))
+                if (recurringBills.isNotEmpty()) {
+                    Text("${recurringBills.size}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            if (recurringBills.isEmpty()) {
+                Text("No recurring bills detected yet.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            } else {
+                recurringBills.take(6).forEachIndexed { idx, bill ->
+                    Row(modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier.size(26.dp).clip(RoundedCornerShape(7.dp)).background(FiPalette.subtleFill()),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(categoryIcon(bill.category), null, modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(bill.merchant, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                            Text("~${bill.cadenceDays}d · ${bill.occurrences}x · Next ${bill.nextExpectedDateIso}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Text(FiFormat.money(bill.averageAmount, bill.currency), fontFamily = SpaceMonoRegularFamily, fontSize = 13.sp)
+                    }
+                    if (idx < minOf(5, recurringBills.lastIndex)) HorizontalDivider(color = FiPalette.hairline())
+                }
             }
         }
 

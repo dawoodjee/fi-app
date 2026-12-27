@@ -169,6 +169,40 @@ object ReceiptImagePrep {
         }
     }
 
+    fun sha256Hex(bytes: ByteArray): String =
+        java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+
+    /**
+     * Stitches multiple scanned receipt/invoice pages vertically into one continuous JPEG.
+     */
+    fun stitchPagesVertically(pages: List<ByteArray>, maxWidth: Int = 1400): ByteArray? {
+        if (pages.isEmpty()) return null
+        if (pages.size == 1) return pages.first()
+        val bitmaps = pages.mapNotNull { decodeSubsampled(it, maxWidth) }
+        if (bitmaps.isEmpty()) return null
+        if (bitmaps.size == 1) return compressJpeg(bitmaps.first(), 80)
+
+        val separator = 12
+        val scaled = bitmaps.map { bmp ->
+            if (bmp.width > maxWidth) {
+                val h = maxOf(1, (bmp.height.toDouble() * maxWidth.toDouble() / bmp.width.toDouble()).roundToInt())
+                Bitmap.createScaledBitmap(bmp, maxWidth, h, true)
+            } else bmp
+        }
+        val canvasWidth = scaled.maxOf { it.width }
+        val totalHeight = scaled.sumOf { it.height } + separator * (scaled.size - 1)
+        val out = Bitmap.createBitmap(canvasWidth, totalHeight, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        canvas.drawColor(android.graphics.Color.WHITE)
+        var y = 0f
+        for (bmp in scaled) {
+            val x = (canvasWidth - bmp.width) / 2f
+            canvas.drawBitmap(bmp, x, y, null)
+            y += bmp.height + separator
+        }
+        return compressJpeg(out, 80)
+    }
+
     fun generateQRBitmap(payload: String, sizePx: Int = 512): Bitmap? = try {
         val matrix = QRCodeWriter().encode(payload, BarcodeFormat.QR_CODE, sizePx, sizePx)
         val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)

@@ -388,4 +388,48 @@ struct ReceiptCoreTests {
         #expect(matches[0].historical?.lowestMerchant == "Shoprite")
         #expect(matches[0].deltaPercent == 20.0)
     }
+
+    @Test("Duplicate detection, budget pace warnings, and recurring bills")
+    func duplicatePaceAndRecurring() {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0)!
+        let d1 = cal.date(from: DateComponents(year: 2026, month: 10, day: 5, hour: 12))!
+        let d2 = cal.date(from: DateComponents(year: 2026, month: 11, day: 5, hour: 12))!
+        let dNow = cal.date(from: DateComponents(year: 2026, month: 12, day: 10, hour: 12))!
+
+        let a1 = ReceiptAsset(filename: "a.jpg", mimeType: "image/jpeg", originalBytes: 100, compressedBytes: 50, width: 10, height: 10, filter: .documentBW, sha256: "abc123")
+        let r1 = ReceiptRecord(status: .extracted, merchant: "FiberNet", transactionDate: d1, currency: "ZMW", total: 500.0, category: "Utilities & Internet", asset: a1)
+        let r2 = ReceiptRecord(status: .extracted, merchant: "FiberNet", transactionDate: d2, currency: "ZMW", total: 510.0, category: "Utilities & Internet")
+        let r3 = ReceiptRecord(status: .extracted, merchant: "Bread Cafe", transactionDate: dNow, currency: "ZMW", total: 400.0, category: "Meals & Supplies")
+
+        // Exact SHA-256 duplicate
+        let dupSha = ReceiptRecord(merchant: "Other", transactionDate: dNow, currency: "ZMW", total: 99.0)
+        #expect(ReceiptAnalytics.findDuplicate(candidate: dupSha, imageSha256: "ABC123", existing: [r1], calendar: cal)?.reason == "Same photo")
+
+        // Merchant + same day + total within ±1%
+        let dupFuzzy = ReceiptRecord(merchant: "bread cafe", transactionDate: dNow, currency: "ZMW", total: 402.0)
+        #expect(ReceiptAnalytics.findDuplicate(candidate: dupFuzzy, existing: [r3], calendar: cal)?.reason == "Same merchant, date & total")
+
+        // Non-duplicate (5% off)
+        let notDup = ReceiptRecord(merchant: "bread cafe", transactionDate: dNow, currency: "ZMW", total: 425.0)
+        #expect(ReceiptAnalytics.findDuplicate(candidate: notDup, existing: [r3], calendar: cal) == nil)
+
+        // Pace warning on day 10 (400 / 10 * 31 = 1240 > 1000)
+        let report = ReceiptAnalytics.buildReport([r3], period: .thisMonth, currency: "ZMW", now: dNow, calendar: cal)
+        let status = ReceiptAnalytics.evaluateBudget(
+            summary: report.activeCurrencySummary,
+            budget: CurrencyBudget(currency: "ZMW", monthlyLimit: 1000.0, categoryLimits: ["Meals & Supplies": 600.0]),
+            now: dNow,
+            calendar: cal
+        )
+        #expect(status?.isPaceWarning == true)
+        #expect(status?.projectedMonthEnd == 1240.0)
+        #expect(status?.categoryStatuses.first?.isPaceWarning == true)
+
+        // Recurring bill detected across Oct & Nov
+        let bills = ReceiptAnalytics.detectRecurringBills(from: [r1, r2, r3], currency: "ZMW", calendar: cal)
+        #expect(bills.count == 1)
+        #expect(bills[0].merchant == "FiberNet")
+        #expect(bills[0].occurrences == 2)
+    }
 }

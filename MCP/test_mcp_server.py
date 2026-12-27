@@ -371,6 +371,48 @@ class FiMCPServerTests(unittest.TestCase):
         finally:
             _MockFrappeHandler.store.pop("FI-RCPT-2026-00099", None)
 
+    def test_recurring_bills_and_pace_warnings(self) -> None:
+        _MockFrappeHandler.store["FI-RCPT-2026-00101"] = {
+            "id": "aaaaaaaa-1111-2222-3333-444444444401",
+            "documentType": "invoice",
+            "scope": "business",
+            "status": "extracted",
+            "merchant": "Cloud Hosting Ltd",
+            "transactionDate": "2026-10-05T10:00:00Z",
+            "currency": "USD",
+            "total": 45.00,
+            "category": "Software & Tools",
+            "lineItems": [],
+            "frappeSync": {"remoteDocType": "Fi Receipt", "remoteName": "FI-RCPT-2026-00101"},
+        }
+        _MockFrappeHandler.store["FI-RCPT-2026-00102"] = {
+            "id": "aaaaaaaa-1111-2222-3333-444444444402",
+            "documentType": "invoice",
+            "scope": "business",
+            "status": "extracted",
+            "merchant": "Cloud Hosting Ltd",
+            "transactionDate": "2026-11-05T10:00:00Z",
+            "currency": "USD",
+            "total": 47.00,
+            "category": "Software & Tools",
+            "lineItems": [],
+            "frappeSync": {"remoteDocType": "Fi Receipt", "remoteName": "FI-RCPT-2026-00102"},
+        }
+        try:
+            responses = self._run_rpc(
+                [
+                    {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05"}},
+                    {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "fi_spending_report", "arguments": {}}},
+                ]
+            )
+            report = json.loads(responses[1]["result"]["content"][0]["text"])
+            bills = report.get("recurring_bills", [])
+            self.assertTrue(any(b["merchant"] == "Cloud Hosting Ltd" and b["occurrences"] == 2 for b in bills))
+            self.assertIn("projectedMonthEnd", report["budgets"]["USD"])
+        finally:
+            _MockFrappeHandler.store.pop("FI-RCPT-2026-00101", None)
+            _MockFrappeHandler.store.pop("FI-RCPT-2026-00102", None)
+
 
 if __name__ == "__main__":
     unittest.main()

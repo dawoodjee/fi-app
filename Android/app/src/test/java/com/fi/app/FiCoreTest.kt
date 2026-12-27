@@ -6,7 +6,9 @@ import com.fi.app.core.RecognizedTextBox
 import com.fi.app.core.ReportPeriod
 import com.fi.app.model.CurrencyBudget
 import com.fi.app.model.ExpenseScope
+import com.fi.app.model.ImageFilterMode
 import com.fi.app.model.LineItem
+import com.fi.app.model.ReceiptAsset
 import com.fi.app.model.ReceiptRecord
 import com.fi.app.model.ReceiptStatus
 import com.fi.app.sync.FiFrappeClient
@@ -114,5 +116,30 @@ class FiCoreTest {
         assertEquals("Old Cafe", decoded.merchant)
         assertFalse(decoded.isHandwritten)
         assertFalse(decoded.needsUpload)
+    }
+
+    @Test
+    fun duplicateDetectionPaceWarningAndRecurringBills() {
+        val asset = ReceiptAsset("a.jpg", "image/jpeg", 100, 50, 10, 10, ImageFilterMode.DOCUMENT_BW, "abc123")
+        val r1 = ReceiptRecord(status = ReceiptStatus.EXTRACTED, merchant = "FiberNet", transactionDate = "2026-10-05T12:00:00Z", currency = "ZMW", total = 500.0, category = "Utilities & Internet", asset = asset)
+        val r2 = ReceiptRecord(status = ReceiptStatus.EXTRACTED, merchant = "FiberNet", transactionDate = "2026-11-05T12:00:00Z", currency = "ZMW", total = 510.0, category = "Utilities & Internet")
+        val r3 = ReceiptRecord(status = ReceiptStatus.EXTRACTED, merchant = "Bread Cafe", transactionDate = "2026-12-10T12:00:00Z", currency = "ZMW", total = 400.0, category = "Meals & Supplies")
+
+        val shaDup = FiAnalytics.findDuplicate(ReceiptRecord(merchant = "Other", total = 99.0), "ABC123", listOf(r1))
+        assertEquals("Same photo", shaDup?.reason)
+
+        val fuzzyDup = FiAnalytics.findDuplicate(ReceiptRecord(merchant = "bread cafe", transactionDate = "2026-12-10T15:00:00Z", total = 402.0), null, listOf(r3))
+        assertEquals("Same merchant, date & total", fuzzyDup?.reason)
+
+        val report = FiAnalytics.buildReport(listOf(r3), ReportPeriod.THIS_MONTH, null, "ZMW", now = LocalDate.of(2026, 12, 10))
+        val budget = FiAnalytics.evaluateBudget(report.activeCurrencySummary, CurrencyBudget("ZMW", 1000.0, mapOf("Meals & Supplies" to 600.0)), now = LocalDate.of(2026, 12, 10))!!
+        assertTrue(budget.isPaceWarning)
+        assertEquals(1240.0, budget.projectedMonthEnd, 0.01)
+        assertTrue(budget.categoryStatuses.first().isPaceWarning)
+
+        val bills = FiAnalytics.detectRecurringBills(listOf(r1, r2, r3), currency = "ZMW")
+        assertEquals(1, bills.size)
+        assertEquals("FiberNet", bills.first().merchant)
+        assertEquals(2, bills.first().occurrences)
     }
 }

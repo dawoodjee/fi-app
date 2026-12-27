@@ -10,15 +10,11 @@
 ## Completed Milestones
 - **`0.1.0`** — Core Swift `ReceiptCore`, Apple SwiftUI capture MVP, Frappe v16 `fi` backend, initial MCP server.
 - **`0.2.0`** — `SpaceMono-Regular` branding, zero-prompt capture, pinch-to-zoom viewer, QR team onboarding, Frappe roles, multi-account switcher, Server AI API mode, multi-currency Insights.
-- **`0.3.0`** — 100% pure-Kotlin Android with iPad UX parity, non-jamming single-flight sync queue, handwritten ink-preserving pipeline, uncertainty flags + learned `VendorRule` training data, monthly budgets & photo price comparison, Pilot → Go Live company lifecycle, custom categories, splash screen + About credits, **`fi.bantoo.app` landing page + Kotlin/JS management web app**.
+- **`0.3.0`** — 100% pure-Kotlin Android with iPad UX parity, non-jamming single-flight sync queue, handwritten ink-preserving pipeline, uncertainty flags + learned `VendorRule` training data, monthly budgets & photo price comparison, Pilot → Go Live company lifecycle, custom categories, About credits, **`fi.bantoo.app` landing page + Kotlin/JS management web app**.
+- **`0.3.1`** — Minimal UI polish, generous whitespace, interactive tooltips, editable line items, Wi-Fi Android install script.
+- **`0.4.0`** — Removed redundant second splash screen; duplicate-receipt detection (`SHA-256` + merchant/date/total ±1%) on backend, Apple, Android & Web; budget pace warnings & recurring bill detection across all clients + MCP; multi-page scan review/reorder/stitching on Apple & Android; inline pure-Kotlin QR code SVG + drag-and-drop batch upload on `/manage`.
 
 ## Planned Iterations
-
-### `0.4.0` — Live Budgets, Price Alerts & Duplicate Detection
-- Automatic duplicate-receipt detection (`merchant + date + total ± 1% + SHA-256`) before uploading.
-- Smart budget pace warnings (e.g. *"At your current pace, Meals will hit K2,400 by month end"*) and recurring bill detection (utilities, SaaS, rent).
-- Multi-page stitched receipt/invoice capture with page reordering on Android & iOS.
-- Web App: inline QR code SVG rendering inside **Invite Team Member** + drag-and-drop batch upload.
 
 ### `0.5.0` — Kotlin Multiplatform Core & Offline-First Web
 - Share `FiModels`, `FiQuickParser`, and `FiAnalytics` between **Android** and **Web (`Kotlin/JS`)** via **Kotlin Multiplatform** (removing any duplicated logic between `Android/` and `Web/`).

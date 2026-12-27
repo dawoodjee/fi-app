@@ -7,7 +7,10 @@ import org.w3c.dom.Element
 import org.w3c.dom.HTMLInputElement
 import org.w3c.fetch.Headers
 import org.w3c.fetch.RequestInit
+import org.w3c.files.File
+import org.w3c.files.FileList
 import org.w3c.files.FileReader
+import kotlin.js.Date
 import kotlin.js.Promise
 import kotlin.js.json
 
@@ -16,8 +19,8 @@ import kotlin.js.json
  * Talks directly to same-origin `/api/method/fi.api.*` using token auth stored in localStorage.
  */
 object FiWebInfo {
-    const val MINOR = 3
-    const val IMPROVEMENT = 1
+    const val MINOR = 4
+    const val IMPROVEMENT = 0
     const val DEBUG = 0
     val VERSION: String = if (DEBUG > 0) "0.$MINOR.$IMPROVEMENT.$DEBUG" else "0.$MINOR.$IMPROVEMENT"
     const val AUTHOR = "Adam Dawoodjee"
@@ -48,18 +51,15 @@ private var statusBanner: String? = null
 private var errorBanner: String? = null
 private var inviteLinkResult: dynamic = null
 private var isLoading: Boolean = false
-private var showSplash: Boolean = true
+private var uploadProgress: String? = null
+private var pendingDuplicateFiles: MutableList<Pair<File, String>> = mutableListOf()
 
 fun main() {
     injectStyles()
     render()
-    window.setTimeout({
-        showSplash = false
-        render()
-        if (authToken.isNotEmpty()) {
-            loadAllData()
-        }
-    }, 850)
+    if (authToken.isNotEmpty()) {
+        loadAllData()
+    }
 }
 
 private fun injectStyles() {
@@ -87,11 +87,6 @@ private fun injectStyles() {
             -webkit-font-smoothing: antialiased;
         }
         .mono { font-family: "Space Mono", ui-monospace, SFMono-Regular, Menlo, monospace; }
-        .splash {
-            position: fixed; inset: 0; background: #111113; color: #FAF9F6;
-            display: flex; flex-direction: column; align-items: center; justify-content: center;
-            gap: 12px; z-index: 9999;
-        }
         .fi-badge {
             display: inline-flex; align-items: center; justify-content: center;
             background: #111113; color: #FAF9F6; border-radius: 10px;
@@ -111,6 +106,19 @@ private fun injectStyles() {
         .card {
             background: var(--card); border: 1px solid var(--line);
             border-radius: 18px; padding: 22px;
+        }
+        .drop-zone {
+            border: 1.5px dashed rgba(17,17,19,0.22); border-radius: 14px;
+            padding: 18px 20px; text-align: center; background: #FAFAFC;
+            color: var(--muted); font-size: 13px; cursor: pointer;
+            transition: border-color .15s, background .15s;
+        }
+        .drop-zone:hover, .drop-zone.dragover {
+            border-color: var(--ink); background: #F0F0F4; color: var(--ink);
+        }
+        .qr-box {
+            display: inline-flex; padding: 10px; background: #FFFFFF;
+            border: 1px solid var(--line); border-radius: 12px;
         }
         [data-tip] { position: relative; }
         [data-tip]:hover::after {
@@ -287,16 +295,6 @@ private fun loadAllData() {
 
 private fun render() {
     val root = document.getElementById("fi-root") ?: return
-    if (showSplash) {
-        root.innerHTML = """
-            <div class="splash">
-                <div class="fi-badge" style="width:76px;height:76px;font-size:34px;border-radius:20px;border:1px solid rgba(255,255,255,0.12)">Fi</div>
-                <div class="mono small" style="opacity:.7">${FiWebInfo.VERSION}</div>
-                <div class="small" style="opacity:.55">Made by ${FiWebInfo.AUTHOR}</div>
-            </div>
-        """.trimIndent()
-        return
-    }
 
     if (authToken.isEmpty() || profile == null) {
         root.innerHTML = renderLogin()
@@ -475,11 +473,22 @@ private fun renderReceipts(): String {
                 <button class="chip ${if (scopeFilter == "personal") "active" else ""}" data-scope="personal">Personal</button>
                 <input id="search-input" type="search" placeholder="Search merchant or category…" value="${esc(searchQuery)}" style="min-width:220px">
                 <div class="spacer"></div>
-                <label class="btn btn-primary" style="display:inline-flex;align-items:center;gap:6px" data-tip="Upload a receipt image to process">
+                <label class="btn btn-primary" style="display:inline-flex;align-items:center;gap:6px" data-tip="Upload one or more receipt images">
                     Upload
-                    <input id="upload-file" type="file" accept="image/*" style="display:none">
+                    <input id="upload-file" type="file" accept="image/*" multiple style="display:none">
                 </label>
             </div>
+            <div id="drop-zone" class="drop-zone" style="margin-bottom:14px">
+                ${if (uploadProgress != null) """<strong>${esc(uploadProgress)}</strong>""" else """Drop receipt photos here or <strong>click to browse</strong> (supports batch &amp; duplicate check)"""}
+            </div>
+            ${if (pendingDuplicateFiles.isNotEmpty()) """
+                <div class="banner" style="margin-bottom:14px;background:#FEF3C7;color:#92400E;border:1px solid #FDE68A;display:flex;align-items:center;gap:10px">
+                    <span>${pendingDuplicateFiles.size} file(s) match an existing receipt photo.</span>
+                    <div class="spacer"></div>
+                    <button class="btn" id="btn-upload-dups">Upload Anyway</button>
+                    <button class="btn" id="btn-skip-dups">Skip</button>
+                </div>
+            """ else ""}
             <div class="table-wrap">
                 <table>
                     <thead><tr><th>Merchant</th><th>Category</th><th>Scope</th><th>Status</th><th style="text-align:right">Total</th></tr></thead>
@@ -584,6 +593,21 @@ private fun renderInsights(): String {
     val budgetObj = profile?.budgets?.get(activeCurrency)
     val monthlyLimit = (budgetObj?.monthlyLimit as? Number)?.toDouble() ?: 0.0
     val budgetPct = if (monthlyLimit > 0) ((total / monthlyLimit) * 100.0).toInt() else 0
+    val nowDate = Date()
+    val dayOfMonth = nowDate.getDate().coerceAtLeast(1)
+    val daysInMonth = Date(nowDate.getFullYear(), nowDate.getMonth() + 1, 0).getDate().coerceAtLeast(28)
+    val projectedTotal = if (monthlyLimit > 0 && dayOfMonth >= 3) (total / dayOfMonth.toDouble()) * daysInMonth.toDouble() else 0.0
+    val isPaceWarning = monthlyLimit > 0 && dayOfMonth >= 3 && total <= monthlyLimit && projectedTotal > monthlyLimit
+
+    val recurringBills = detectRecurringBillsWeb(activeCurrency)
+    val recurringHtml = if (recurringBills.isEmpty()) {
+        """<div class="small muted">No recurring bills detected yet.</div>"""
+    } else {
+        val rows = recurringBills.take(8).joinToString("") { b ->
+            """<tr><td><strong>${esc(b.merchant)}</strong></td><td>${esc(b.category)}</td><td>~${b.cadenceDays}d (${b.occurrences}x)</td><td class="mono" style="text-align:right">${money(b.averageAmount, b.currency)}</td></tr>"""
+        }
+        """<div class="table-wrap"><table><thead><tr><th>Merchant</th><th>Category</th><th>Cadence</th><th style="text-align:right">Avg</th></tr></thead><tbody>$rows</tbody></table></div>"""
+    }
 
     val curChips = curs.joinToString("") { c ->
         """<button class="chip ${if (c == activeCurrency) "active" else ""}" data-cur="$c">$c</button>"""
@@ -623,8 +647,16 @@ private fun renderInsights(): String {
                     <input id="budget-limit" type="number" step="10" placeholder="Limit" value="${if (monthlyLimit > 0) monthlyLimit.toInt().toString() else ""}" style="width:120px">
                     <button class="btn btn-primary" id="btn-save-budget">Save</button>
                 </div>
-                ${if (monthlyLimit > 0) """<div class="bar-bg" style="margin:10px 0"><div class="bar-fill" style="width:${budgetPct.coerceIn(0,100)}%;background:${if (budgetPct > 100) "var(--red)" else "#111113"}"></div></div><div class="small muted">${budgetPct}% of ${money(monthlyLimit, activeCurrency)}</div>""" else ""}
+                ${if (monthlyLimit > 0) """<div class="bar-bg" style="margin:10px 0"><div class="bar-fill" style="width:${budgetPct.coerceIn(0,100)}%;background:${if (budgetPct > 100) "var(--red)" else if (isPaceWarning) "var(--orange)" else "#111113"}"></div></div><div class="small muted">${budgetPct}% of ${money(monthlyLimit, activeCurrency)}</div>""" else ""}
+                ${if (isPaceWarning) """<div class="small" style="color:var(--orange);font-weight:600;margin-top:4px">At this pace, hits ${money(projectedTotal, activeCurrency)} by month end</div>""" else ""}
             </div>
+        </div>
+        <div class="card">
+            <div class="row" style="margin-bottom:10px">
+                <div class="label">Recurring Bills</div>
+                <span class="tip-icon" data-tip="Merchants billed in 2+ distinct months with similar totals (±15%)">i</span>
+            </div>
+            $recurringHtml
         </div>
         <div class="card">
             <div class="label" style="margin-bottom:10px">Price Comparison</div>
@@ -646,7 +678,17 @@ private fun renderSettings(): String {
     }
     val inviteHtml = if (inviteLinkResult != null) {
         val qrPayload = inviteLinkResult.qr_payload as? String ?: ""
-        """<div class="banner banner-ok" style="margin-top:10px">Invite ready for <strong>${esc(inviteLinkResult.user as? String)}</strong> (${esc(inviteLinkResult.role as? String)}).<div class="mono small" style="word-break:break-all;margin-top:4px">${esc(qrPayload)}</div></div>"""
+        val qrSvg = QrSvg.encodeToSvg(qrPayload, pixelSize = 168)
+        """
+        <div class="banner banner-ok" style="margin-top:12px;display:flex;gap:16px;align-items:center;flex-wrap:wrap">
+            ${if (qrSvg.isNotEmpty()) """<div class="qr-box">$qrSvg</div>""" else ""}
+            <div style="flex:1;min-width:200px">
+                <div>Invite ready for <strong>${esc(inviteLinkResult.user as? String)}</strong> (${esc(inviteLinkResult.role as? String)}).</div>
+                <div class="small muted" style="margin-top:4px">Scan this QR code in the Fi mobile app, or copy the link:</div>
+                <div class="mono small" style="word-break:break-all;margin-top:6px;background:rgba(255,255,255,0.7);padding:6px 8px;border-radius:8px">${esc(qrPayload)}</div>
+            </div>
+        </div>
+        """.trimIndent()
     } else ""
 
     val adminSection = if (isAdmin) """
@@ -741,29 +783,36 @@ private fun bindReceipts() {
     })
     document.getElementById("upload-file")?.addEventListener("change", { e ->
         val input = e.target as? HTMLInputElement ?: return@addEventListener
-        val file = input.files?.item(0) ?: return@addEventListener
-        val reader = FileReader()
-        reader.onload = {
-            val dataUrl = reader.result as? String ?: ""
-            val b64 = dataUrl.substringAfter(",", "")
-            if (b64.isNotEmpty()) {
-                val payload = json(
-                    "documentType" to "receipt",
-                    "scope" to (profile?.default_scope ?: "business"),
-                    "status" to "ready_for_ai",
-                    "currency" to (profile?.default_currency ?: "ZMW"),
-                    "category" to "Uncategorized",
-                    "asset" to json("filename" to file.name, "mimeType" to file.type, "originalBytes" to file.size, "compressedBytes" to file.size, "filter" to "original")
-                )
-                apiCall("POST", "/api/method/fi.api.upload_receipt", json("payload" to payload, "image_base64" to b64, "device" to "Fi Web"))
-                    .then<Unit> { _: dynamic ->
-                        statusBanner = "Uploaded ${file.name}."
-                        loadAllData()
-                    }.catch { err: Throwable -> errorBanner = err.message; render() }
-            }
-            Unit
-        }
-        reader.readAsDataURL(file)
+        val files = input.files ?: return@addEventListener
+        processBatchFiles(files)
+        input.value = ""
+    })
+    val dropZone = document.getElementById("drop-zone")
+    dropZone?.addEventListener("click", {
+        (document.getElementById("upload-file") as? HTMLInputElement)?.click()
+    })
+    dropZone?.addEventListener("dragover", { e ->
+        e.preventDefault()
+        dropZone.classList.add("dragover")
+    })
+    dropZone?.addEventListener("dragleave", {
+        dropZone.classList.remove("dragover")
+    })
+    dropZone?.addEventListener("drop", { e ->
+        e.preventDefault()
+        dropZone.classList.remove("dragover")
+        val dt: dynamic = e.asDynamic().dataTransfer
+        val files = dt?.files as? FileList ?: return@addEventListener
+        processBatchFiles(files)
+    })
+    document.getElementById("btn-skip-dups")?.addEventListener("click", {
+        pendingDuplicateFiles.clear()
+        render()
+    })
+    document.getElementById("btn-upload-dups")?.addEventListener("click", {
+        val copy = pendingDuplicateFiles.toList()
+        pendingDuplicateFiles.clear()
+        uploadFilesSequentially(copy, 0, copy.size)
     })
     val rows = document.querySelectorAll("[data-open-id]")
     for (i in 0 until rows.length) {
@@ -972,4 +1021,152 @@ private fun bindSettings() {
             .then<Unit> { res: dynamic -> inviteLinkResult = res; statusBanner = "Invite created."; render() }
             .catch { err: Throwable -> errorBanner = err.message; render() }
     })
+}
+
+private data class WebRecurringBill(
+    val merchant: String,
+    val category: String,
+    val currency: String,
+    val averageAmount: Double,
+    val occurrences: Int,
+    val cadenceDays: Int
+)
+
+private fun detectRecurringBillsWeb(currency: String): List<WebRecurringBill> {
+    val target = currency.uppercase()
+    data class Entry(val dayIso: String, val ms: Double, val total: Double, val category: String)
+    val buckets = mutableMapOf<String, Pair<String, MutableList<Entry>>>()
+    for (r in receipts) {
+        val cur = ((r.currency as? String) ?: "ZMW").uppercase()
+        if (cur != target) continue
+        val merch = ((r.merchant as? String) ?: "").trim()
+        val tot = (r.total as? Number)?.toDouble() ?: 0.0
+        val day = ((r.transactionDate as? String) ?: "").take(10)
+        if (merch.isEmpty() || tot <= 0 || day.length < 10) continue
+        val ms = Date.parse("${day}T12:00:00Z")
+        if (ms.isNaN()) continue
+        val norm = merch.lowercase().replace(Regex("\\s+"), " ")
+        val cat = ((r.category as? String) ?: "Uncategorized")
+        buckets.getOrPut(norm) { merch to mutableListOf() }.second.add(Entry(day, ms, tot, cat))
+    }
+    val out = mutableListOf<WebRecurringBill>()
+    for ((_, pair) in buckets) {
+        val entries = pair.second.sortedBy { it.ms }
+        val months = entries.map { it.dayIso.take(7) }.toSet()
+        if (months.size < 2) continue
+        val avg = entries.map { it.total }.average()
+        if (avg <= 0 || entries.any { kotlin.math.abs(it.total - avg) / avg > 0.15 }) continue
+        val diffs = (1 until entries.size).map { maxOf(1.0, (entries[it].ms - entries[it - 1].ms) / 86_400_000.0) }
+        val cadence = if (diffs.isEmpty()) 30 else diffs.average().toInt()
+        out.add(WebRecurringBill(pair.first, entries.last().category, target, avg, entries.size, cadence))
+    }
+    return out.sortedWith(compareByDescending<WebRecurringBill> { it.occurrences }.thenByDescending { it.averageAmount })
+}
+
+private fun existingShaSet(): Set<String> =
+    receipts.mapNotNull { (it.asset?.sha256 as? String)?.trim()?.lowercase()?.takeIf { s -> s.isNotEmpty() } }.toSet()
+
+private fun computeSha256Hex(file: File): Promise<String> {
+    val subtle: dynamic = js("window.crypto && window.crypto.subtle")
+    if (subtle == null) return Promise.resolve("")
+    return Promise { resolve, _ ->
+        val reader = FileReader()
+        reader.onload = {
+            val buf = reader.result
+            val p: Promise<dynamic> = subtle.digest("SHA-256", buf)
+            p.then<Unit> { hashBuf: dynamic ->
+                val arr = js("new Uint8Array(hashBuf)")
+                val hex = StringBuilder()
+                val len = arr.length as Int
+                for (i in 0 until len) {
+                    val v = (arr[i] as Int) and 0xFF
+                    hex.append(v.toString(16).padStart(2, '0'))
+                }
+                resolve(hex.toString())
+            }.catch { _: Throwable -> resolve("") }
+            Unit
+        }
+        reader.onerror = { resolve(""); Unit }
+        reader.readAsArrayBuffer(file)
+    }
+}
+
+private fun processBatchFiles(files: FileList) {
+    val list = mutableListOf<File>()
+    for (i in 0 until files.length) {
+        files.item(i)?.let { if (it.type.startsWith("image/") || it.name.lowercase().endsWith(".jpg") || it.name.lowercase().endsWith(".jpeg") || it.name.lowercase().endsWith(".png")) list.add(it) }
+    }
+    if (list.isEmpty()) return
+    val existing = existingShaSet()
+    val toUpload = mutableListOf<Pair<File, String>>()
+    val dups = mutableListOf<Pair<File, String>>()
+
+    fun checkNext(idx: Int) {
+        if (idx >= list.size) {
+            if (dups.isNotEmpty()) pendingDuplicateFiles.addAll(dups)
+            if (toUpload.isNotEmpty()) {
+                uploadFilesSequentially(toUpload, 0, toUpload.size)
+            } else {
+                uploadProgress = null
+                render()
+            }
+            return
+        }
+        val f = list[idx]
+        computeSha256Hex(f).then<Unit> { sha: String ->
+            if (sha.isNotEmpty() && sha in existing) {
+                dups.add(f to sha)
+            } else {
+                toUpload.add(f to sha)
+            }
+            checkNext(idx + 1)
+        }
+    }
+    uploadProgress = "Checking ${list.size} file(s)…"
+    render()
+    checkNext(0)
+}
+
+private fun uploadFilesSequentially(queue: List<Pair<File, String>>, idx: Int, total: Int) {
+    if (idx >= queue.size) {
+        uploadProgress = null
+        statusBanner = "Uploaded $total receipt(s)."
+        loadAllData()
+        return
+    }
+    val (file, sha) = queue[idx]
+    uploadProgress = "Uploading ${idx + 1} of $total…"
+    render()
+    val reader = FileReader()
+    reader.onload = {
+        val dataUrl = reader.result as? String ?: ""
+        val b64 = dataUrl.substringAfter(",", "")
+        if (b64.isEmpty()) {
+            uploadFilesSequentially(queue, idx + 1, total)
+        } else {
+            val payload = json(
+                "documentType" to "receipt",
+                "scope" to (profile?.default_scope ?: "business"),
+                "status" to "ready_for_ai",
+                "currency" to (profile?.default_currency ?: "ZMW"),
+                "category" to "Uncategorized",
+                "asset" to json(
+                    "filename" to file.name,
+                    "mimeType" to file.type,
+                    "originalBytes" to file.size,
+                    "compressedBytes" to file.size,
+                    "filter" to "original",
+                    "sha256" to sha
+                )
+            )
+            apiCall("POST", "/api/method/fi.api.upload_receipt", json("payload" to payload, "image_base64" to b64, "device" to "Fi Web"))
+                .then<Unit> { _: dynamic -> uploadFilesSequentially(queue, idx + 1, total) }
+                .catch { err: Throwable ->
+                    errorBanner = "Failed ${file.name}: ${err.message}"
+                    uploadFilesSequentially(queue, idx + 1, total)
+                }
+        }
+        Unit
+    }
+    reader.readAsDataURL(file)
 }

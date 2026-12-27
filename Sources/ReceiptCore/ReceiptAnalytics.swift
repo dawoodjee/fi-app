@@ -434,15 +434,28 @@ public struct CategoryBudgetStatus: Sendable, Equatable, Codable, Identifiable {
     public let category: String
     public let limit: Double
     public let spent: Double
+    public let projectedMonthEnd: Double
+    public let isPaceWarning: Bool
+    public let paceMessage: String?
     public var id: String { category }
     public var remaining: Double { limit - spent }
     public var usageRatio: Double { limit > 0 ? spent / limit : 0 }
     public var isOverBudget: Bool { limit > 0 && spent > limit }
 
-    public init(category: String, limit: Double, spent: Double) {
+    public init(
+        category: String,
+        limit: Double,
+        spent: Double,
+        projectedMonthEnd: Double = 0,
+        isPaceWarning: Bool = false,
+        paceMessage: String? = nil
+    ) {
         self.category = category
         self.limit = limit
         self.spent = spent
+        self.projectedMonthEnd = projectedMonthEnd
+        self.isPaceWarning = isPaceWarning
+        self.paceMessage = paceMessage
     }
 }
 
@@ -451,16 +464,81 @@ public struct BudgetStatus: Sendable, Equatable, Codable {
     public let currency: String
     public let monthlyLimit: Double
     public let spent: Double
+    public let projectedMonthEnd: Double
+    public let isPaceWarning: Bool
+    public let paceMessage: String?
     public let categoryStatuses: [CategoryBudgetStatus]
     public var remaining: Double { monthlyLimit - spent }
     public var usageRatio: Double { monthlyLimit > 0 ? spent / monthlyLimit : 0 }
     public var isOverBudget: Bool { monthlyLimit > 0 && spent > monthlyLimit }
 
-    public init(currency: String, monthlyLimit: Double, spent: Double, categoryStatuses: [CategoryBudgetStatus]) {
+    public init(
+        currency: String,
+        monthlyLimit: Double,
+        spent: Double,
+        categoryStatuses: [CategoryBudgetStatus],
+        projectedMonthEnd: Double = 0,
+        isPaceWarning: Bool = false,
+        paceMessage: String? = nil
+    ) {
         self.currency = currency
         self.monthlyLimit = monthlyLimit
         self.spent = spent
+        self.projectedMonthEnd = projectedMonthEnd
+        self.isPaceWarning = isPaceWarning
+        self.paceMessage = paceMessage
         self.categoryStatuses = categoryStatuses
+    }
+}
+
+/// Match describing a likely duplicate receipt before uploading.
+public struct DuplicateMatch: Sendable, Equatable, Identifiable {
+    public var id: UUID { existingReceiptID }
+    public let existingReceiptID: UUID
+    public let merchant: String
+    public let total: Double?
+    public let date: Date
+    public let reason: String
+
+    public init(existingReceiptID: UUID, merchant: String, total: Double?, date: Date, reason: String) {
+        self.existingReceiptID = existingReceiptID
+        self.merchant = merchant
+        self.total = total
+        self.date = date
+        self.reason = reason
+    }
+}
+
+/// Detected recurring bill/subscription across distinct calendar months.
+public struct RecurringBill: Sendable, Equatable, Codable, Identifiable {
+    public var id: String { "\(currency)|\(merchant.lowercased())" }
+    public let merchant: String
+    public let category: String
+    public let currency: String
+    public let averageAmount: Double
+    public let occurrences: Int
+    public let lastDate: Date
+    public let cadenceDays: Int
+    public let nextExpectedDate: Date
+
+    public init(
+        merchant: String,
+        category: String,
+        currency: String,
+        averageAmount: Double,
+        occurrences: Int,
+        lastDate: Date,
+        cadenceDays: Int,
+        nextExpectedDate: Date
+    ) {
+        self.merchant = merchant
+        self.category = category
+        self.currency = currency
+        self.averageAmount = averageAmount
+        self.occurrences = occurrences
+        self.lastDate = lastDate
+        self.cadenceDays = cadenceDays
+        self.nextExpectedDate = nextExpectedDate
     }
 }
 
@@ -546,33 +624,173 @@ public struct PhotoPriceMatch: Sendable, Equatable, Identifiable {
 }
 
 extension ReceiptAnalytics {
-    /// Evaluates monthly overall & per-category budgets against a single-currency spend summary.
+    /// Detects duplicate receipts by exact image SHA-256 first, then normalized merchant + same day + total (±1%).
+    public static func findDuplicate(
+        candidate: ReceiptRecord,
+        imageSha256: String? = nil,
+        existing: [ReceiptRecord],
+        calendar: Calendar = .current
+    ) -> DuplicateMatch? {
+        let digest = (imageSha256 ?? candidate.asset?.sha256 ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if !digest.isEmpty {
+            if let hit = existing.first(where: {
+                $0.id != candidate.id && ($0.asset?.sha256.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == digest)
+            }) {
+                return DuplicateMatch(
+                    existingReceiptID: hit.id,
+                    merchant: hit.displayTitle,
+                    total: hit.total,
+                    date: hit.transactionDate,
+                    reason: "Same photo"
+                )
+            }
+        }
+
+        let normMerchant = normalizeItemName(candidate.merchant)
+        guard !normMerchant.isEmpty, let candTotal = candidate.total, candTotal > 0 else { return nil }
+        let tolerance = max(0.01, candTotal * 0.01)
+
+        if let hit = existing.first(where: { other in
+            guard other.id != candidate.id,
+                  let otherTotal = other.total, otherTotal > 0,
+                  normalizeItemName(other.merchant) == normMerchant,
+                  calendar.isDate(other.transactionDate, inSameDayAs: candidate.transactionDate)
+            else { return false }
+            return abs(otherTotal - candTotal) <= tolerance
+        }) {
+            return DuplicateMatch(
+                existingReceiptID: hit.id,
+                merchant: hit.displayTitle,
+                total: hit.total,
+                date: hit.transactionDate,
+                reason: "Same merchant, date & total"
+            )
+        }
+        return nil
+    }
+
+    /// Evaluates monthly overall & per-category budgets against a single-currency spend summary,
+    /// including month-end pace projections when `dayOfMonth >= 3`.
     public static func evaluateBudget(
         summary: CurrencySpendSummary,
-        budget: CurrencyBudget?
+        budget: CurrencyBudget?,
+        now: Date = Date(),
+        calendar: Calendar = .current
     ) -> BudgetStatus? {
         guard let budget else { return nil }
         let hasOverall = budget.monthlyLimit > 0
         let activeCats = budget.categoryLimits.filter { $0.value > 0 }
         guard hasOverall || !activeCats.isEmpty else { return nil }
 
+        let dayOfMonth = max(1, calendar.component(.day, from: now))
+        let daysInMonth = calendar.range(of: .day, in: .month, for: now)?.count ?? 30
+
         let spentByCategory = Dictionary(uniqueKeysWithValues: summary.categoryTotals.map { ($0.category.lowercased(), $0.amount) })
         let catStatuses = activeCats
-            .map { cat, limit in
-                CategoryBudgetStatus(
+            .map { cat, limit -> CategoryBudgetStatus in
+                let spent = spentByCategory[cat.lowercased()] ?? 0
+                let projected = dayOfMonth >= 3 ? (spent / Double(dayOfMonth)) * Double(daysInMonth) : 0
+                let isPace = dayOfMonth >= 3 && spent <= limit && projected > limit
+                let msg = isPace ? "At this pace, \(cat) hits \(ReceiptFormat.money(projected.rounded(), currency: summary.currency))" : nil
+                return CategoryBudgetStatus(
                     category: cat,
                     limit: limit,
-                    spent: spentByCategory[cat.lowercased()] ?? 0
+                    spent: spent,
+                    projectedMonthEnd: (projected * 100).rounded() / 100,
+                    isPaceWarning: isPace,
+                    paceMessage: msg
                 )
             }
             .sorted { $0.usageRatio > $1.usageRatio }
+
+        let totalProj = (budget.monthlyLimit > 0 && dayOfMonth >= 3)
+            ? (summary.totalSpend / Double(dayOfMonth)) * Double(daysInMonth)
+            : 0
+        let isTotalPace = budget.monthlyLimit > 0 && dayOfMonth >= 3 && summary.totalSpend <= budget.monthlyLimit && totalProj > budget.monthlyLimit
+        let totalMsg = isTotalPace ? "At this pace, total hits \(ReceiptFormat.money(totalProj.rounded(), currency: summary.currency)) by month end" : nil
 
         return BudgetStatus(
             currency: summary.currency,
             monthlyLimit: budget.monthlyLimit,
             spent: summary.totalSpend,
-            categoryStatuses: catStatuses
+            categoryStatuses: catStatuses,
+            projectedMonthEnd: (totalProj * 100).rounded() / 100,
+            isPaceWarning: isTotalPace,
+            paceMessage: totalMsg
         )
+    }
+
+    /// Detects recurring bills/subscriptions (same merchant appearing in ≥2 distinct months with totals within ±15%).
+    public static func detectRecurringBills(
+        from receipts: [ReceiptRecord],
+        currency: String? = nil,
+        calendar: Calendar = .current
+    ) -> [RecurringBill] {
+        let targetCur = currency.flatMap { raw -> String? in
+            let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            return (cleaned.isEmpty || cleaned == "ALL") ? nil : cleaned
+        }
+
+        struct Bucket {
+            var displayMerchant: String
+            var category: String
+            var currency: String
+            var entries: [(date: Date, total: Double)]
+        }
+
+        var buckets: [String: Bucket] = [:]
+        for r in receipts {
+            guard let total = r.total, total > 0 else { continue }
+            let merchant = r.merchant.trimmingCharacters(in: .whitespacesAndNewlines)
+            let norm = normalizeItemName(merchant)
+            guard !norm.isEmpty else { continue }
+            let cur = normalizedCurrency(r.currency)
+            if let targetCur, cur != targetCur { continue }
+            let key = "\(cur)|\(norm)"
+            if var b = buckets[key] {
+                b.entries.append((r.transactionDate, total))
+                b.category = r.category
+                buckets[key] = b
+            } else {
+                buckets[key] = Bucket(displayMerchant: merchant, category: r.category, currency: cur, entries: [(r.transactionDate, total)])
+            }
+        }
+
+        var bills: [RecurringBill] = []
+        for bucket in buckets.values {
+            let distinctMonths = Set(bucket.entries.map {
+                calendar.component(.year, from: $0.date) * 100 + calendar.component(.month, from: $0.date)
+            })
+            guard distinctMonths.count >= 2 else { continue }
+            let amounts = bucket.entries.map(\.total)
+            let avg = amounts.reduce(0, +) / Double(amounts.count)
+            guard avg > 0, amounts.allSatisfy({ abs($0 - avg) / avg <= 0.15 }) else { continue }
+
+            let sorted = bucket.entries.sorted { $0.date < $1.date }
+            var diffs: [Int] = []
+            for idx in 1..<sorted.count {
+                let d = calendar.dateComponents([.day], from: sorted[idx - 1].date, to: sorted[idx].date).day ?? 30
+                diffs.append(max(1, d))
+            }
+            let cadence = diffs.isEmpty ? 30 : Int((Double(diffs.reduce(0, +)) / Double(diffs.count)).rounded())
+            let lastDate = sorted.last!.date
+            let nextDate = calendar.date(byAdding: .day, value: cadence, to: lastDate) ?? lastDate.addingTimeInterval(Double(cadence) * 86_400)
+            bills.append(RecurringBill(
+                merchant: bucket.displayMerchant,
+                category: bucket.category,
+                currency: bucket.currency,
+                averageAmount: (avg * 100).rounded() / 100,
+                occurrences: sorted.count,
+                lastDate: lastDate,
+                cadenceDays: cadence,
+                nextExpectedDate: nextDate
+            ))
+        }
+
+        return bills.sorted {
+            if $0.occurrences != $1.occurrences { return $0.occurrences > $1.occurrences }
+            return $0.averageAmount > $1.averageAmount
+        }
     }
 
     public static func normalizeItemName(_ raw: String) -> String {
