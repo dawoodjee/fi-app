@@ -17,7 +17,7 @@ import kotlin.js.json
  */
 object FiWebInfo {
     const val MINOR = 3
-    const val IMPROVEMENT = 0
+    const val IMPROVEMENT = 1
     const val DEBUG = 0
     val VERSION: String = if (DEBUG > 0) "0.$MINOR.$IMPROVEMENT.$DEBUG" else "0.$MINOR.$IMPROVEMENT"
     const val AUTHOR = "Adam Dawoodjee"
@@ -43,6 +43,7 @@ private var searchQuery: String = ""
 private var activeCurrency: String = ""
 private var selectedReceipt: dynamic = null
 private var selectedImageB64: String? = null
+private var draftLineItems: MutableList<dynamic> = mutableListOf()
 private var statusBanner: String? = null
 private var errorBanner: String? = null
 private var inviteLinkResult: dynamic = null
@@ -106,10 +107,23 @@ private fun injectStyles() {
             display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
         }
         .nav-tabs { display: flex; gap: 6px; margin-left: 8px; flex-wrap: wrap; }
-        .container { max-width: 1120px; margin: 0 auto; padding: 20px; display: flex; flex-direction: column; gap: 16px; }
+        .container { max-width: 1120px; margin: 0 auto; padding: 26px 24px; display: flex; flex-direction: column; gap: 22px; }
         .card {
             background: var(--card); border: 1px solid var(--line);
-            border-radius: 16px; padding: 18px;
+            border-radius: 18px; padding: 22px;
+        }
+        [data-tip] { position: relative; }
+        [data-tip]:hover::after {
+            content: attr(data-tip);
+            position: absolute; bottom: calc(100% + 6px); left: 50%; transform: translateX(-50%);
+            background: #111113; color: #FAF9F6; padding: 6px 10px; border-radius: 8px;
+            font-size: 11px; font-weight: 500; white-space: nowrap; z-index: 500; pointer-events: none;
+            box-shadow: 0 6px 18px rgba(0,0,0,0.18);
+        }
+        .tip-icon {
+            display: inline-flex; align-items: center; justify-content: center;
+            width: 16px; height: 16px; border-radius: 50%; border: 1px solid var(--line);
+            color: var(--muted); font-size: 10px; font-weight: 600; cursor: help; margin-left: 4px;
         }
         .row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
         .spacer { flex: 1; }
@@ -461,8 +475,8 @@ private fun renderReceipts(): String {
                 <button class="chip ${if (scopeFilter == "personal") "active" else ""}" data-scope="personal">Personal</button>
                 <input id="search-input" type="search" placeholder="Search merchant or category…" value="${esc(searchQuery)}" style="min-width:220px">
                 <div class="spacer"></div>
-                <label class="btn btn-primary" style="display:inline-flex;align-items:center;gap:6px">
-                    Upload Receipt
+                <label class="btn btn-primary" style="display:inline-flex;align-items:center;gap:6px" data-tip="Upload a receipt image to process">
+                    Upload
                     <input id="upload-file" type="file" accept="image/*" style="display:none">
                 </label>
             </div>
@@ -493,24 +507,43 @@ private fun renderReceiptModal(r: dynamic): String {
     val catOptions = categoriesList().joinToString("") { c ->
         """<option value="${esc(c)}" ${if (c.equals(cat, true)) "selected" else ""}>${esc(c)}</option>"""
     }
+    val itemsRows = if (draftLineItems.isEmpty()) {
+        """<div class="small muted" style="padding:8px 0">No items yet.</div>"""
+    } else {
+        draftLineItems.mapIndexed { idx, item ->
+            val desc = esc((item.description as? String) ?: "")
+            val qty = (item.quantity as? Number)?.toDouble() ?: 1.0
+            val unit = (item.unitPrice as? Number)?.toDouble() ?: 0.0
+            val amt = money(qty * unit, cur)
+            """
+            <div class="row" style="margin-bottom:8px;gap:8px">
+                <input class="li-desc" data-li-idx="$idx" value="$desc" placeholder="Item description" style="flex:2;min-width:160px">
+                <input class="li-qty" data-li-idx="$idx" type="number" step="0.01" value="$qty" placeholder="Qty" style="width:76px">
+                <input class="li-unit" data-li-idx="$idx" type="number" step="0.01" value="$unit" placeholder="Price" style="width:96px">
+                <span class="mono small" style="min-width:80px;text-align:right">$amt</span>
+                <button class="btn" data-li-rm="$idx" data-tip="Remove item" style="padding:6px 10px">×</button>
+            </div>
+            """.trimIndent()
+        }.joinToString("\n")
+    }
     return """
         <div class="modal-bg" id="modal-bg">
-            <div class="modal">
-                <div class="row" style="margin-bottom:14px">
+            <div class="modal" style="padding:26px">
+                <div class="row" style="margin-bottom:18px">
                     <div>
                         <div style="font-size:18px;font-weight:700">${merch.ifBlank { "Untitled Receipt" }}</div>
                         <div class="small muted mono">$remoteName</div>
                     </div>
                     <div class="spacer"></div>
-                    <button class="btn" id="btn-close-modal">Close</button>
+                    <button class="btn" id="btn-close-modal" data-tip="Close inspector">Close</button>
                 </div>
-                <div style="text-align:center;margin-bottom:14px;background:var(--bg);padding:12px;border-radius:12px">$imgHtml</div>
-                <div class="grid-3" style="margin-bottom:10px">
+                <div style="text-align:center;margin-bottom:18px;background:var(--bg);padding:14px;border-radius:14px">$imgHtml</div>
+                <div class="grid-3" style="margin-bottom:14px">
                     <div><div class="label">Merchant</div><input id="edit-merch" value="$merch" style="width:100%;margin-top:4px"></div>
                     <div><div class="label">Total</div><input id="edit-total" value="$total" style="width:100%;margin-top:4px"></div>
                     <div><div class="label">Tax / VAT</div><input id="edit-tax" value="$tax" style="width:100%;margin-top:4px"></div>
                 </div>
-                <div class="grid-3" style="margin-bottom:10px">
+                <div class="grid-3" style="margin-bottom:16px">
                     <div><div class="label">Category</div><select id="edit-cat" style="width:100%;margin-top:4px">$catOptions</select></div>
                     <div><div class="label">Scope</div><select id="edit-scope" style="width:100%;margin-top:4px">
                         <option value="business" ${if (scope == "business") "selected" else ""}>Business</option>
@@ -518,11 +551,20 @@ private fun renderReceiptModal(r: dynamic): String {
                     </select></div>
                     <div><div class="label">Currency</div><input id="edit-cur" value="$cur" style="width:100%;margin-top:4px"></div>
                 </div>
-                <div style="margin-bottom:14px"><div class="label">Notes</div><textarea id="edit-notes" rows="2" style="width:100%;margin-top:4px">$notes</textarea></div>
+                <div style="margin-bottom:18px;padding:14px;background:var(--bg);border-radius:14px">
+                    <div class="row" style="margin-bottom:10px">
+                        <span class="label">Items</span>
+                        <span class="tip-icon" data-tip="Edit or add items for unit-price tracking">i</span>
+                        <div class="spacer"></div>
+                        <button class="btn" id="btn-add-li" data-tip="Add a new line item" style="padding:5px 10px;font-size:12px">+ Add</button>
+                    </div>
+                    $itemsRows
+                </div>
+                <div style="margin-bottom:18px"><div class="label">Notes</div><textarea id="edit-notes" rows="2" style="width:100%;margin-top:4px">$notes</textarea></div>
                 <div class="row">
-                    <button class="btn btn-danger" id="btn-delete-receipt">Delete</button>
+                    <button class="btn btn-danger" id="btn-delete-receipt" data-tip="Delete this receipt">Delete</button>
                     <div class="spacer"></div>
-                    <button class="btn btn-primary" id="btn-save-receipt">Save &amp; Train</button>
+                    <button class="btn btn-primary" id="btn-save-receipt" data-tip="Save changes and train future scans">Save</button>
                 </div>
             </div>
         </div>
@@ -731,6 +773,19 @@ private fun bindReceipts() {
             val found = receipts.firstOrNull { (it.id as? String) == id } ?: return@addEventListener
             selectedReceipt = found
             selectedImageB64 = null
+            draftLineItems = mutableListOf()
+            val arr = found.lineItems
+            if (arr != null) {
+                for (j in 0 until (arr.length as Int)) {
+                    val row = arr[j]
+                    draftLineItems.add(json(
+                        "description" to ((row?.description as? String) ?: ""),
+                        "quantity" to ((row?.quantity as? Number)?.toDouble() ?: 1.0),
+                        "unitPrice" to ((row?.unitPrice as? Number)?.toDouble() ?: 0.0),
+                        "amount" to ((row?.amount as? Number)?.toDouble() ?: 0.0)
+                    ))
+                }
+            }
             render()
             val remote = found.frappeSync?.remoteName as? String
             if (!remote.isNullOrEmpty()) {
@@ -745,7 +800,51 @@ private fun bindReceipts() {
 
 private fun bindReceiptModal() {
     document.getElementById("btn-close-modal")?.addEventListener("click", {
-        selectedReceipt = null; selectedImageB64 = null; render()
+        selectedReceipt = null; selectedImageB64 = null; draftLineItems = mutableListOf(); render()
+    })
+    val descs = document.querySelectorAll(".li-desc")
+    for (i in 0 until descs.length) {
+        val el = descs.item(i) as? HTMLInputElement ?: continue
+        el.addEventListener("input", {
+            val idx = el.getAttribute("data-li-idx")?.toIntOrNull() ?: return@addEventListener
+            if (idx in draftLineItems.indices) draftLineItems[idx].description = el.value
+        })
+    }
+    val qtys = document.querySelectorAll(".li-qty")
+    for (i in 0 until qtys.length) {
+        val el = qtys.item(i) as? HTMLInputElement ?: continue
+        el.addEventListener("input", {
+            val idx = el.getAttribute("data-li-idx")?.toIntOrNull() ?: return@addEventListener
+            if (idx in draftLineItems.indices) {
+                val q = (el.value.toDoubleOrNull() ?: 1.0).coerceAtLeast(0.01)
+                draftLineItems[idx].quantity = q
+                draftLineItems[idx].amount = q * ((draftLineItems[idx].unitPrice as? Number)?.toDouble() ?: 0.0)
+            }
+        })
+    }
+    val units = document.querySelectorAll(".li-unit")
+    for (i in 0 until units.length) {
+        val el = units.item(i) as? HTMLInputElement ?: continue
+        el.addEventListener("input", {
+            val idx = el.getAttribute("data-li-idx")?.toIntOrNull() ?: return@addEventListener
+            if (idx in draftLineItems.indices) {
+                val u = (el.value.toDoubleOrNull() ?: 0.0).coerceAtLeast(0.0)
+                draftLineItems[idx].unitPrice = u
+                draftLineItems[idx].amount = u * ((draftLineItems[idx].quantity as? Number)?.toDouble() ?: 1.0)
+            }
+        })
+    }
+    val rmBtns = document.querySelectorAll("[data-li-rm]")
+    for (i in 0 until rmBtns.length) {
+        val el = rmBtns.item(i) as? Element ?: continue
+        el.addEventListener("click", {
+            val idx = el.getAttribute("data-li-rm")?.toIntOrNull() ?: return@addEventListener
+            if (idx in draftLineItems.indices) { draftLineItems.removeAt(idx); render() }
+        })
+    }
+    document.getElementById("btn-add-li")?.addEventListener("click", {
+        draftLineItems.add(json("description" to "", "quantity" to 1.0, "unitPrice" to 0.0, "amount" to 0.0))
+        render()
     })
     document.getElementById("btn-save-receipt")?.addEventListener("click", {
         val r = selectedReceipt ?: return@addEventListener
@@ -758,10 +857,17 @@ private fun bindReceiptModal() {
         val notes = (document.getElementById("edit-notes")?.asDynamic()?.value as? String) ?: ""
         val remoteName = r.frappeSync?.remoteName as? String
 
+        val cleanItems = draftLineItems.filter { ((it.description as? String) ?: "").trim().isNotEmpty() }.map { it ->
+            val q = (it.quantity as? Number)?.toDouble() ?: 1.0
+            val u = (it.unitPrice as? Number)?.toDouble() ?: 0.0
+            json("description" to (it.description as String).trim(), "quantity" to q, "unitPrice" to u, "amount" to (q * u))
+        }.toTypedArray()
+
         val updateData = json(
             "merchant" to merch, "total" to total, "taxAmount" to tax,
             "category" to cat, "scope" to sc, "currency" to cur,
-            "notes" to notes, "userCorrected" to true, "status" to "extracted"
+            "notes" to notes, "lineItems" to cleanItems,
+            "userCorrected" to true, "status" to "extracted"
         )
         apiCall("POST", "/api/method/fi.api.update_extraction", json("name" to remoteName, "data" to updateData))
             .then<dynamic> { _: dynamic ->

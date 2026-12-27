@@ -138,8 +138,8 @@ fun AccountScreen(store: FiStore) {
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+            .padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
         // Accounts & Multi-site Switcher
         FiCard(modifier = Modifier.fillMaxWidth()) {
@@ -331,7 +331,10 @@ fun AccountScreen(store: FiStore) {
         if (store.isSystemManager) {
             FiCard(modifier = Modifier.fillMaxWidth()) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("TEAM & AI", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                    Text("TEAM & AI", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.width(6.dp))
+                    FiInfoTip("Pilot lets you change Company freely. Go Live locks it.")
+                    Spacer(Modifier.weight(1f))
                     Surface(
                         shape = RoundedCornerShape(50),
                         color = (if (store.workspaceStage == WorkspaceStage.LIVE) FiPalette.green else FiPalette.orange).copy(alpha = 0.14f)

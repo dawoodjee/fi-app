@@ -37,7 +37,7 @@ from pathlib import Path
 from typing import Any
 
 SERVER_NAME = "fi-receipts"
-SERVER_VERSION = "0.3.0"
+SERVER_VERSION = "0.3.1"
 SUPPORTED_PROTOCOLS = ("2025-03-26", "2024-11-05")
 DEFAULT_SITE_URL = "https://fi.bantoo.app"
 CONFIG_PATH = Path.home() / ".config" / "fi" / "config.json"

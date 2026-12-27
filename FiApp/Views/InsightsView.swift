@@ -87,7 +87,7 @@ struct InsightsView: View {
 
     var body: some View {
         ScrollView {
-            VStack(spacing: 16) {
+            VStack(spacing: 20) {
                 if let statusBanner {
                     HStack(spacing: 8) {
                         Image(systemName: "checkmark.circle.fill")
@@ -118,9 +118,9 @@ struct InsightsView: View {
                 topMerchantsCard
                 exportCard
             }
-            .frame(maxWidth: 720)
+            .frame(maxWidth: 700)
             .frame(maxWidth: .infinity)
-            .padding(16)
+            .padding(20)
         }
         .navigationTitle("Insights")
         .toolbar {
@@ -363,15 +363,17 @@ struct InsightsView: View {
 
         return VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Label("Monthly Budget", systemImage: "gauge.with.dots.needle.33percent")
+                Label("Budget", systemImage: "gauge.with.dots.needle.33percent")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
                     .textCase(.uppercase)
+                FiInfoTip(text: "Set monthly spending caps per currency or category.")
                 Spacer()
-                Button(status == nil ? "Set Budget" : "Edit") {
+                Button(status == nil ? "Set" : "Edit") {
                     showBudgetEditor = true
                 }
                 .font(.caption.weight(.semibold))
+                .help("Set monthly budget limits")
             }
 
             if let status {
@@ -410,12 +412,12 @@ struct InsightsView: View {
                     }
                 }
             } else {
-                Text("Set a monthly spending limit or category caps to track your pace.")
+                Text("Set monthly limits.")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.tertiary)
             }
         }
-        .padding(16)
+        .padding(18)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
@@ -432,10 +434,11 @@ struct InsightsView: View {
 
         return VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Label("Price Comparison", systemImage: "chart.line.downtrend.xyaxis")
+                Label("Prices", systemImage: "chart.line.downtrend.xyaxis")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
                     .textCase(.uppercase)
+                FiInfoTip(text: "Compare unit prices across stores or snap a price tag.")
                 Spacer()
                 Button {
                     #if canImport(UIKit) && canImport(VisionKit) && !targetEnvironment(simulator)
@@ -448,6 +451,7 @@ struct InsightsView: View {
                         .font(.caption.weight(.semibold))
                 }
                 .disabled(isCheckingPrice)
+                .help("Snap a shelf tag or quote to compare prices")
             }
 
             if !photoPriceMatches.isEmpty {
@@ -539,12 +543,12 @@ struct InsightsView: View {
                     }
                 }
             } else {
-                Text("Scan itemized receipts or tap Compare Photo to check prices across stores.")
+                Text("No items tracked yet.")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.tertiary)
             }
         }
-        .padding(16)
+        .padding(18)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
@@ -714,9 +718,9 @@ struct InsightsView: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Export Report")
+                    Text("Export")
                         .font(.subheadline.weight(.semibold))
-                    Text("Save filtered \(selectedPeriod.displayName.lowercased()) receipts for spreadsheets, accounting, or AI analysis.")
+                    Text("CSV or JSON.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

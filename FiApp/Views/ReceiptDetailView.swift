@@ -13,6 +13,8 @@ struct ReceiptDetailView: View {
 
     @State private var showJSONSheet = false
     @State private var showEditSheet = false
+    @State private var editingLineItem: LineItem?
+    @State private var showAddLineItem = false
     @State private var showOCRText = false
     @State private var showZoomViewer = false
     @State private var isSyncing = false
@@ -30,13 +32,11 @@ struct ReceiptDetailView: View {
         Group {
             if let receipt {
                 ScrollView {
-                    VStack(spacing: 16) {
+                    VStack(spacing: 20) {
                         headerCard(receipt)
                         imagePreviewCard(receipt)
                         fieldsCard(receipt)
-                        if !receipt.lineItems.isEmpty {
-                            lineItemsCard(receipt)
-                        }
+                        lineItemsCard(receipt)
                         if canSeeTechnical {
                             if let ocrText = receipt.ocrText, !ocrText.isEmpty {
                                 ocrTranscriptCard(ocrText)
@@ -45,9 +45,9 @@ struct ReceiptDetailView: View {
                         }
                         actionButtonsCard(receipt)
                     }
-                    .frame(maxWidth: 720)
+                    .frame(maxWidth: 700)
                     .frame(maxWidth: .infinity)
-                    .padding(16)
+                    .padding(20)
                 }
                 .navigationTitle(receipt.displayTitle)
                 #if os(iOS)
@@ -60,12 +60,14 @@ struct ReceiptDetailView: View {
                         } label: {
                             Label("Edit", systemImage: "pencil")
                         }
+                        .help("Edit merchant, total, category, and notes")
                         if canSeeTechnical {
                             Button {
                                 showJSONSheet = true
                             } label: {
                                 Label("JSON", systemImage: "curlybraces")
                             }
+                            .help("View raw receipt JSON")
                         }
                     }
                 }
@@ -81,6 +83,44 @@ struct ReceiptDetailView: View {
                     }
                     #if os(macOS)
                     .frame(minWidth: 460, minHeight: 500)
+                    #endif
+                }
+                .sheet(item: $editingLineItem) { item in
+                    EditLineItemSheet(
+                        item: item,
+                        currency: receipt.currency,
+                        isNew: false,
+                        onSave: { updatedItem in
+                            var updated = receipt
+                            if let idx = updated.lineItems.firstIndex(where: { $0.id == updatedItem.id }) {
+                                updated.lineItems[idx] = updatedItem
+                            }
+                            store.recordUserAdjustment(original: receipt, updated: updated)
+                        },
+                        onDelete: {
+                            var updated = receipt
+                            updated.lineItems.removeAll { $0.id == item.id }
+                            store.recordUserAdjustment(original: receipt, updated: updated)
+                        }
+                    )
+                    #if os(macOS)
+                    .frame(minWidth: 400, minHeight: 340)
+                    #endif
+                }
+                .sheet(isPresented: $showAddLineItem) {
+                    EditLineItemSheet(
+                        item: LineItem(description: "", quantity: 1, unitPrice: 0, amount: 0),
+                        currency: receipt.currency,
+                        isNew: true,
+                        onSave: { newItem in
+                            var updated = receipt
+                            updated.lineItems.append(newItem)
+                            store.recordUserAdjustment(original: receipt, updated: updated)
+                        },
+                        onDelete: nil
+                    )
+                    #if os(macOS)
+                    .frame(minWidth: 400, minHeight: 340)
                     #endif
                 }
                 #if os(iOS)
@@ -284,47 +324,83 @@ struct ReceiptDetailView: View {
 
     private func lineItemsCard(_ receipt: ReceiptRecord) -> some View {
         let catalog = ReceiptAnalytics.buildPriceCatalog(from: store.receipts, currency: receipt.currency)
-        return VStack(alignment: .leading, spacing: 10) {
-            Label("Items", systemImage: "list.bullet")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-                .textCase(.uppercase)
+        return VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Label("Items", systemImage: "list.bullet")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .textCase(.uppercase)
+                FiInfoTip(text: "Tap any item to edit or delete. Items power unit-price comparisons.")
+                Spacer()
+                Button {
+                    showAddLineItem = true
+                } label: {
+                    Label("Add", systemImage: "plus")
+                        .font(.caption.weight(.semibold))
+                }
+                .buttonStyle(.plain)
+                .help("Add a line item")
+            }
 
-            ForEach(receipt.lineItems) { item in
-                let norm = ReceiptAnalytics.normalizeItemName(item.description)
-                let match = catalog.first(where: { $0.normalizedName == norm && $0.observations.count >= 2 })
-                HStack(alignment: .top) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(item.description)
-                            .font(.subheadline)
-                        HStack(spacing: 6) {
-                            Text("\(formatQty(item.quantity)) × \(ReceiptFormat.money(item.unitPrice, currency: receipt.currency))")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                                .monospacedDigit()
-                            if let match {
-                                let unit = item.unitPrice > 0 ? item.unitPrice : item.amount
-                                if unit <= match.lowestUnitPrice + 0.01 {
-                                    Text("Best price")
-                                        .font(.caption2.weight(.semibold))
-                                        .foregroundStyle(.green)
-                                } else {
-                                    let pct = Int((((unit - match.lowestUnitPrice) / max(0.01, match.lowestUnitPrice)) * 100).rounded())
-                                    Text("+\(pct)% vs \(match.lowestMerchant)")
-                                        .font(.caption2.weight(.medium))
-                                        .foregroundStyle(.orange)
+            if receipt.lineItems.isEmpty {
+                Text("No items yet.")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+                    .padding(.vertical, 4)
+            } else {
+                ForEach(Array(receipt.lineItems.enumerated()), id: \.element.id) { idx, item in
+                    let norm = ReceiptAnalytics.normalizeItemName(item.description)
+                    let match = catalog.first(where: { $0.normalizedName == norm && $0.observations.count >= 2 })
+                    Button {
+                        editingLineItem = item
+                    } label: {
+                        HStack(alignment: .center, spacing: 10) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(item.description)
+                                    .font(.subheadline)
+                                    .foregroundStyle(.primary)
+                                HStack(spacing: 6) {
+                                    Text("\(formatQty(item.quantity)) × \(ReceiptFormat.money(item.unitPrice, currency: receipt.currency))")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                        .monospacedDigit()
+                                    if let match {
+                                        let unit = item.unitPrice > 0 ? item.unitPrice : item.amount
+                                        if unit <= match.lowestUnitPrice + 0.01 {
+                                            Text("Best price")
+                                                .font(.caption2.weight(.semibold))
+                                                .foregroundStyle(.green)
+                                        } else {
+                                            let pct = Int((((unit - match.lowestUnitPrice) / max(0.01, match.lowestUnitPrice)) * 100).rounded())
+                                            Text("+\(pct)% vs \(match.lowestMerchant)")
+                                                .font(.caption2.weight(.medium))
+                                                .foregroundStyle(.orange)
+                                        }
+                                    }
                                 }
                             }
+                            Spacer()
+                            Text(ReceiptFormat.money(item.amount, currency: receipt.currency))
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(.primary)
+                                .monospacedDigit()
+                            Image(systemName: "pencil")
+                                .font(.caption2)
+                                .foregroundStyle(.tertiary)
                         }
+                        .padding(.vertical, 4)
+                        .contentShape(Rectangle())
                     }
-                    Spacer()
-                    Text(ReceiptFormat.money(item.amount, currency: receipt.currency))
-                        .font(.subheadline.weight(.medium))
-                        .monospacedDigit()
+                    .buttonStyle(.plain)
+                    .help("Tap to edit item")
+
+                    if idx < receipt.lineItems.count - 1 {
+                        Divider().opacity(0.45)
+                    }
                 }
             }
         }
-        .padding(16)
+        .padding(18)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 
@@ -516,6 +592,91 @@ private struct MCPJSONSheet: View {
                         copied = true
                     }
                 }
+            }
+        }
+    }
+}
+
+private struct EditLineItemSheet: View {
+    let item: LineItem
+    let currency: String
+    let isNew: Bool
+    var onSave: (LineItem) -> Void
+    var onDelete: (() -> Void)?
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var descriptionText = ""
+    @State private var qtyText = "1"
+    @State private var unitPriceText = ""
+
+    private var computedQty: Double {
+        max(0.01, Double(qtyText.trimmingCharacters(in: .whitespaces)) ?? 1)
+    }
+
+    private var computedUnit: Double {
+        max(0, Double(unitPriceText.trimmingCharacters(in: .whitespaces)) ?? 0)
+    }
+
+    private var computedAmount: Double {
+        computedQty * computedUnit
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("Description", text: $descriptionText)
+                    TextField("Quantity", text: $qtyText)
+                        #if os(iOS)
+                        .keyboardType(.decimalPad)
+                        #endif
+                    TextField("Unit Price (\(currency))", text: $unitPriceText)
+                        #if os(iOS)
+                        .keyboardType(.decimalPad)
+                        #endif
+                    LabeledContent("Total") {
+                        Text(ReceiptFormat.money(computedAmount, currency: currency))
+                            .font(.subheadline.weight(.semibold))
+                            .monospacedDigit()
+                    }
+                }
+
+                if !isNew, let onDelete {
+                    Section {
+                        Button("Delete Item", role: .destructive) {
+                            onDelete()
+                            dismiss()
+                        }
+                    }
+                }
+            }
+            .formStyle(.grouped)
+            .navigationTitle(isNew ? "Add Item" : "Edit Item")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") {
+                        let cleanDesc = descriptionText.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !cleanDesc.isEmpty else { return }
+                        var updated = item
+                        updated.description = cleanDesc
+                        updated.quantity = computedQty
+                        updated.unitPrice = computedUnit
+                        updated.amount = (computedAmount * 100).rounded() / 100
+                        onSave(updated)
+                        dismiss()
+                    }
+                    .fontWeight(.semibold)
+                    .disabled(descriptionText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+            .onAppear {
+                descriptionText = item.description
+                qtyText = item.quantity.truncatingRemainder(dividingBy: 1) == 0 ? "\(Int(item.quantity))" : String(format: "%.2f", item.quantity)
+                unitPriceText = item.unitPrice > 0 ? String(format: "%.2f", item.unitPrice) : ""
             }
         }
     }

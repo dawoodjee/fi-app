@@ -70,6 +70,7 @@ import com.fi.app.core.FiAnalytics
 import com.fi.app.model.ExpenseScope
 import com.fi.app.model.FiDates
 import com.fi.app.model.FiFormat
+import com.fi.app.model.LineItem
 import com.fi.app.model.PostScanBehavior
 import com.fi.app.model.ReceiptRecord
 import com.fi.app.sync.FiStore
@@ -288,6 +289,8 @@ fun PostScanPreviewSheet(
             FiCard(modifier = Modifier.fillMaxWidth(), padding = 12.dp) {
                 Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text("After scanning", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.width(6.dp))
+                    FiInfoTip("Preview opens each good scan. Batch keeps the camera open.")
                     Spacer(Modifier.weight(1f))
                     SoftChip("Preview", store.postScanMode == PostScanBehavior.PREVIEW, { store.updatePostScanMode(PostScanBehavior.PREVIEW) })
                     Spacer(Modifier.width(6.dp))
@@ -368,6 +371,8 @@ fun ReceiptDetailPane(
     var bitmap by remember(receipt.id) { mutableStateOf<Bitmap?>(null) }
     var showZoom by remember { mutableStateOf(false) }
     var showEdit by remember { mutableStateOf(false) }
+    var editingItem by remember { mutableStateOf<LineItem?>(null) }
+    var showAddItem by remember { mutableStateOf(false) }
     val catalog = remember(store.receipts, receipt.currency) {
         FiAnalytics.buildPriceCatalog(store.receipts, receipt.currency)
     }
@@ -381,8 +386,8 @@ fun ReceiptDetailPane(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+            .padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
         // Header Card
         FiCard(modifier = Modifier.fillMaxWidth()) {
@@ -478,16 +483,33 @@ fun ReceiptDetailPane(
             }
         }
 
-        // Line items with Price Comparison badges
-        if (receipt.lineItems.isNotEmpty()) {
-            FiCard(modifier = Modifier.fillMaxWidth()) {
+        // Line items with Price Comparison badges + tap-to-edit & + Add
+        FiCard(modifier = Modifier.fillMaxWidth()) {
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("ITEMS", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.width(6.dp))
+                FiInfoTip("Tap any item to edit or delete. Items power unit-price comparisons.")
+                Spacer(Modifier.weight(1f))
+                TextButton(onClick = { showAddItem = true }) {
+                    Icon(Icons.Outlined.Add, null, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Add", fontSize = 12.sp)
+                }
+            }
+            if (receipt.lineItems.isEmpty()) {
+                Text("No items yet.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            } else {
                 receipt.lineItems.forEachIndexed { idx, item ->
                     val norm = FiAnalytics.normalizeItemName(item.description)
                     val match = catalog.firstOrNull { it.normalizedName == norm && it.observations.size >= 2 }
                     val unit = if (item.unitPrice > 0) item.unitPrice else item.amount
-                    Row(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.Top) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { editingItem = item }
+                            .padding(vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(item.description, style = MaterialTheme.typography.bodyMedium)
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -508,6 +530,8 @@ fun ReceiptDetailPane(
                             }
                         }
                         Text(FiFormat.money(item.amount, receipt.currency), fontFamily = SpaceMonoRegularFamily, fontSize = 14.sp)
+                        Spacer(Modifier.width(6.dp))
+                        Icon(Icons.Outlined.Edit, null, tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f), modifier = Modifier.size(14.dp))
                     }
                     if (idx < receipt.lineItems.lastIndex) HorizontalDivider(color = FiPalette.hairline())
                 }
@@ -565,6 +589,89 @@ fun ReceiptDetailPane(
             }
         )
     }
+
+    editingItem?.let { item ->
+        EditLineItemDialog(
+            item = item,
+            currency = receipt.currency,
+            isNew = false,
+            onDismiss = { editingItem = null },
+            onSave = { updatedItem ->
+                val list = receipt.lineItems.map { if (it.id == updatedItem.id) updatedItem else it }
+                store.recordUserAdjustment(receipt, receipt.copy(lineItems = list))
+                editingItem = null
+            },
+            onDelete = {
+                val list = receipt.lineItems.filterNot { it.id == item.id }
+                store.recordUserAdjustment(receipt, receipt.copy(lineItems = list))
+                editingItem = null
+            }
+        )
+    }
+
+    if (showAddItem) {
+        EditLineItemDialog(
+            item = LineItem(description = "", quantity = 1.0, unitPrice = 0.0, amount = 0.0),
+            currency = receipt.currency,
+            isNew = true,
+            onDismiss = { showAddItem = false },
+            onSave = { newItem ->
+                store.recordUserAdjustment(receipt, receipt.copy(lineItems = receipt.lineItems + newItem))
+                showAddItem = false
+            },
+            onDelete = null
+        )
+    }
+}
+
+@Composable
+private fun EditLineItemDialog(
+    item: LineItem,
+    currency: String,
+    isNew: Boolean,
+    onDismiss: () -> Unit,
+    onSave: (LineItem) -> Unit,
+    onDelete: (() -> Unit)?
+) {
+    var desc by remember { mutableStateOf(item.description) }
+    var qtyStr by remember { mutableStateOf(FiFormat.qty(item.quantity)) }
+    var unitStr by remember { mutableStateOf(if (item.unitPrice > 0) String.format("%.2f", item.unitPrice) else "") }
+
+    val qty = (qtyStr.trim().toDoubleOrNull() ?: 1.0).coerceAtLeast(0.01)
+    val unit = (unitStr.trim().toDoubleOrNull() ?: 0.0).coerceAtLeast(0.0)
+    val amt = kotlin.math.round(qty * unit * 100.0) / 100.0
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (isNew) "Add Item" else "Edit Item") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(desc, { desc = it }, label = { Text("Description") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(qtyStr, { qtyStr = it }, label = { Text("Qty") }, singleLine = true, modifier = Modifier.weight(0.6f))
+                    OutlinedTextField(unitStr, { unitStr = it }, label = { Text("Unit ($currency)") }, singleLine = true, modifier = Modifier.weight(1f))
+                }
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Total", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+                    Text(FiFormat.money(amt, currency), fontFamily = SpaceMonoRegularFamily, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = desc.trim().isNotEmpty(),
+                onClick = { onSave(item.copy(description = desc.trim(), quantity = qty, unitPrice = unit, amount = amt)) }
+            ) { Text("Save") }
+        },
+        dismissButton = {
+            Row {
+                if (!isNew && onDelete != null) {
+                    TextButton(onClick = onDelete) { Text("Delete", color = FiPalette.red) }
+                }
+                TextButton(onClick = onDismiss) { Text("Cancel") }
+            }
+        }
+    )
 }
 
 @Composable

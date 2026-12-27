@@ -466,8 +466,8 @@ private fun ReceiptsListPane(
     }
 
     LazyColumn(
-        modifier = modifier.padding(horizontal = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        modifier = modifier.padding(horizontal = 18.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         // Financial summary strip (no storage bytes)
         item {
@@ -543,7 +543,7 @@ private fun ReceiptsListPane(
                         Spacer(Modifier.height(10.dp))
                         Text("No receipts yet", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                         Spacer(Modifier.height(4.dp))
-                        Text("Tap Scan to capture your first receipt or invoice.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("Tap Scan to start.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Spacer(Modifier.height(14.dp))
                         Button(onClick = onScanTap) { Text("Scan") }
                     }

@@ -60,3 +60,30 @@ struct FiLogoBadge: View {
         .accessibilityHidden(true)
     }
 }
+
+/// Compact info tooltip icon that works via hover (`.help`) on macOS and tap popover on iOS/iPadOS.
+struct FiInfoTip: View {
+    let text: String
+    @State private var isPresented = false
+
+    var body: some View {
+        Button {
+            isPresented.toggle()
+        } label: {
+            Image(systemName: "info.circle")
+                .font(.caption)
+                .foregroundStyle(.tertiary)
+        }
+        .buttonStyle(.plain)
+        .help(text)
+        .accessibilityLabel(text)
+        .popover(isPresented: $isPresented) {
+            Text(text)
+                .font(.caption)
+                .foregroundStyle(.primary)
+                .padding(12)
+                .frame(maxWidth: 240, alignment: .leading)
+                .presentationCompactAdaptation(.popover)
+        }
+    }
+}

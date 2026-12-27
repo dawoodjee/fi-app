@@ -341,8 +341,9 @@ struct SettingsView: View {
                 Label("Default scope", systemImage: "tag")
             }
 
-            HStack {
+            HStack(spacing: 6) {
                 Label("After scanning", systemImage: "rectangle.stack")
+                FiInfoTip(text: "Preview opens each good scan. Unclear shots prompt a retake.")
                 Spacer()
                 Picker("After scanning", selection: $store.postScanMode) {
                     Text("Preview").tag(PostScanBehavior.preview)
@@ -353,8 +354,6 @@ struct SettingsView: View {
             }
         } header: {
             Text("Scanning")
-        } footer: {
-            Text("Preview shows each receipt after a good scan. Unclear shots prompt a retake automatically.")
         }
     }
 
@@ -396,8 +395,9 @@ struct SettingsView: View {
 
     private var teamAndAISection: some View {
         Section {
-            HStack {
+            HStack(spacing: 6) {
                 Label("Stage", systemImage: store.workspaceStage == .live ? "checkmark.shield" : "hammer")
+                FiInfoTip(text: "Pilot lets you change Company freely. Go Live locks it.")
                 Spacer()
                 Text(store.workspaceStage.displayName)
                     .font(.caption.weight(.semibold))

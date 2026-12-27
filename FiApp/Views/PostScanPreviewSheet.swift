@@ -30,7 +30,7 @@ struct PostScanPreviewSheet: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(spacing: 16) {
+                VStack(spacing: 20) {
                     // Zoomable preview card
                     ZStack(alignment: .bottomTrailing) {
                         if let data = imageData, let img = ImagePrepPipeline.platformImage(from: data) {
@@ -224,13 +224,14 @@ struct PostScanPreviewSheet: View {
 
                     // Sliding toggle: Preview <-> Batch
                     VStack(alignment: .leading, spacing: 6) {
-                        HStack {
+                        HStack(spacing: 6) {
                             Image(systemName: "rectangle.stack")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                             Text("After scanning")
                                 .font(.caption.weight(.medium))
                                 .foregroundStyle(.secondary)
+                            FiInfoTip(text: "Preview opens each good scan. Batch keeps the camera open.")
                             Spacer()
                             Picker("After scanning", selection: $store.postScanMode) {
                                 Text("Preview").tag(PostScanBehavior.preview)

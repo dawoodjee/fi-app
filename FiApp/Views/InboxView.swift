@@ -114,10 +114,9 @@ struct InboxView: View {
                                 .foregroundStyle(.secondary)
                             Text("No receipts yet")
                                 .font(.headline)
-                            Text("Tap Scan to capture your first receipt or invoice.")
+                            Text("Tap Scan to start.")
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
-                                .multilineTextAlignment(.center)
                             Button(action: onScanTap) {
                                 Label("Scan", systemImage: "camera.viewfinder")
                                     .font(.subheadline.weight(.semibold))
@@ -218,6 +217,7 @@ struct InboxView: View {
                         .shadow(color: .black.opacity(0.08), radius: 8, y: 4)
                 }
                 .accessibilityLabel("Import photo")
+                .help("Import receipt image")
 
                 Button(action: onScanTap) {
                     HStack(spacing: 8) {
@@ -233,6 +233,7 @@ struct InboxView: View {
                     .shadow(color: .black.opacity(0.14), radius: 12, y: 6)
                 }
                 .accessibilityLabel("Scan receipt")
+                .help("Scan a receipt or invoice")
             }
             .padding(.trailing, 20)
             .padding(.bottom, 18)
@@ -258,13 +259,16 @@ struct InboxView: View {
                     } label: {
                         Label("Refresh", systemImage: "arrow.triangle.2.circlepath")
                     }
+                    .help("Refresh synced receipts")
                 }
                 Button(action: onImportTap) {
                     Label("Import", systemImage: "photo.on.rectangle")
                 }
+                .help("Import image from files")
                 Button(action: onScanTap) {
                     Label("Scan", systemImage: "camera.viewfinder")
                 }
+                .help("Scan a receipt or invoice")
             }
         }
     }

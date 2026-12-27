@@ -85,8 +85,8 @@ fun InsightsScreen(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+            .padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
         // Period & Scope filters
         FiCard(modifier = Modifier.fillMaxWidth(), padding = 14.dp) {
@@ -139,10 +139,12 @@ fun InsightsScreen(
         // Monthly Budget card
         FiCard(modifier = Modifier.fillMaxWidth()) {
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("MONTHLY BUDGET", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = FontWeight.SemiBold)
+                Text("BUDGET", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.width(6.dp))
+                FiInfoTip("Set monthly caps per currency or category.")
                 Spacer(Modifier.weight(1f))
                 TextButton(onClick = { showBudgetDialog = true }) {
-                    Text(if (budgetStatus == null) "Set Budget" else "Edit", fontSize = 12.sp)
+                    Text(if (budgetStatus == null) "Set" else "Edit", fontSize = 12.sp)
                 }
             }
             if (budgetStatus != null) {
@@ -188,14 +190,16 @@ fun InsightsScreen(
                     )
                 }
             } else {
-                Text("Set a monthly spending limit or category caps to track your pace.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("Set monthly limits.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
 
         // Price Comparison & Compare from Photo card
         FiCard(modifier = Modifier.fillMaxWidth()) {
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("PRICE COMPARISON", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = FontWeight.SemiBold)
+                Text("PRICES", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.width(6.dp))
+                FiInfoTip("Compare unit prices across stores or snap a price tag.")
                 Spacer(Modifier.weight(1f))
                 TextButton(onClick = onComparePhotoTap) {
                     Icon(Icons.Outlined.CameraAlt, null, modifier = Modifier.size(14.dp))
@@ -268,7 +272,7 @@ fun InsightsScreen(
                     if (idx < minOf(5, catalog.lastIndex)) HorizontalDivider(color = FiPalette.hairline())
                 }
             } else {
-                Text("Scan itemized receipts or tap Compare Photo to check prices across stores.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("No items tracked yet.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
 
@@ -317,9 +321,9 @@ fun InsightsScreen(
 
         // Export Report
         FiCard(modifier = Modifier.fillMaxWidth()) {
-            Text("Export Report", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            Text("Export", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(4.dp))
-            Text("Share CSV or JSON for spreadsheets and accounting.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("CSV or JSON.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.height(12.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Button(
