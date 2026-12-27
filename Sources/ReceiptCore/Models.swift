@@ -1,5 +1,18 @@
 import Foundation
 
+/// Canonical release metadata shared across Apple apps and documentation.
+/// Versioning format: `0.<minor>.<x>.<y>` (minor: milestone 1–999, x: small improvements, y: debugging/hotfixes).
+public enum FiAppInfo {
+    public static let version = "0.3.0.0"
+    public static let marketingVersion = "0.3.0"
+    public static let buildNumber = 3000
+    public static let authorName = "Adam Dawoodjee"
+    public static let authorDomain = "adam.dawoodjee.com"
+    public static let authorURL = URL(string: "https://adam.dawoodjee.com")!
+    public static let githubURL = URL(string: "https://github.com/dawoodjee/fi-app")!
+    public static let webURL = URL(string: "https://fi.bantoo.app")!
+}
+
 /// Distinguishes receipts from formal invoices.
 public enum DocumentType: String, Codable, CaseIterable, Identifiable, Sendable {
     case receipt
@@ -197,8 +210,86 @@ public struct FrappeSyncMeta: Codable, Hashable, Sendable {
     }
 }
 
-/// Core receipt/invoice record shared across Apple, Android (via Swift SDK for Android),
-/// desktop MCP tooling, and the future Frappe backend.
+/// Workspace lifecycle stage controlling whether company selection can be changed freely.
+public enum WorkspaceStage: String, Codable, CaseIterable, Identifiable, Sendable {
+    case pilot
+    case live
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .pilot: "Pilot"
+        case .live: "Live"
+        }
+    }
+}
+
+/// Learned vendor & user-correction rule fed back into on-device parsing, Server AI, and MCP prompts.
+public struct VendorRule: Codable, Hashable, Sendable, Identifiable {
+    public var pattern: String
+    public var merchant: String
+    public var category: String
+    public var scope: ExpenseScope
+    public var currency: String
+    public var count: Int
+    public var updatedAt: String
+
+    public var id: String { pattern.lowercased() }
+
+    public init(
+        pattern: String,
+        merchant: String,
+        category: String = "Uncategorized",
+        scope: ExpenseScope = .business,
+        currency: String = "ZMW",
+        count: Int = 1,
+        updatedAt: String = ""
+    ) {
+        self.pattern = pattern.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        self.merchant = merchant
+        self.category = category
+        self.scope = scope
+        self.currency = currency.uppercased()
+        self.count = count
+        self.updatedAt = updatedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.pattern = (try c.decodeIfPresent(String.self, forKey: .pattern) ?? "").lowercased()
+        self.merchant = try c.decodeIfPresent(String.self, forKey: .merchant) ?? ""
+        self.category = try c.decodeIfPresent(String.self, forKey: .category) ?? "Uncategorized"
+        let rawScope = (try c.decodeIfPresent(String.self, forKey: .scope) ?? "business").lowercased()
+        self.scope = rawScope == "personal" ? .personal : .business
+        self.currency = (try c.decodeIfPresent(String.self, forKey: .currency) ?? "ZMW").uppercased()
+        self.count = try c.decodeIfPresent(Int.self, forKey: .count) ?? 1
+        self.updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt) ?? ""
+    }
+}
+
+/// Monthly budget limits for a single currency (strictly never mixes currencies).
+public struct CurrencyBudget: Codable, Hashable, Sendable {
+    public var currency: String
+    public var monthlyLimit: Double
+    public var categoryLimits: [String: Double]
+
+    public init(currency: String, monthlyLimit: Double = 0, categoryLimits: [String: Double] = [:]) {
+        self.currency = currency.uppercased()
+        self.monthlyLimit = max(0, monthlyLimit)
+        self.categoryLimits = categoryLimits.filter { $0.value > 0 }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.currency = (try c.decodeIfPresent(String.self, forKey: .currency) ?? "ZMW").uppercased()
+        self.monthlyLimit = max(0, try c.decodeIfPresent(Double.self, forKey: .monthlyLimit) ?? 0)
+        self.categoryLimits = try c.decodeIfPresent([String: Double].self, forKey: .categoryLimits) ?? [:]
+    }
+}
+
+/// Core receipt/invoice record shared across Apple, Android (pure Kotlin mirror),
+/// desktop MCP tooling, and the Frappe backend.
 public struct ReceiptRecord: Identifiable, Codable, Hashable, Sendable {
     public var id: UUID
     public var documentType: DocumentType
@@ -216,6 +307,12 @@ public struct ReceiptRecord: Identifiable, Codable, Hashable, Sendable {
     public var ocrText: String?
     public var owner: String?
     public var ownerFullName: String?
+    public var isHandwritten: Bool
+    public var confidenceScore: Double?
+    public var uncertainFields: [String]
+    public var userCorrected: Bool
+    public var needsUpload: Bool
+    public var localUpdatedAt: Date?
     public var lineItems: [LineItem]
     public var asset: ReceiptAsset?
     public var frappeSync: FrappeSyncMeta
@@ -238,6 +335,12 @@ public struct ReceiptRecord: Identifiable, Codable, Hashable, Sendable {
         ocrText: String? = nil,
         owner: String? = nil,
         ownerFullName: String? = nil,
+        isHandwritten: Bool = false,
+        confidenceScore: Double? = nil,
+        uncertainFields: [String] = [],
+        userCorrected: Bool = false,
+        needsUpload: Bool = false,
+        localUpdatedAt: Date? = nil,
         lineItems: [LineItem] = [],
         asset: ReceiptAsset? = nil,
         frappeSync: FrappeSyncMeta = FrappeSyncMeta(),
@@ -259,10 +362,51 @@ public struct ReceiptRecord: Identifiable, Codable, Hashable, Sendable {
         self.ocrText = ocrText
         self.owner = owner
         self.ownerFullName = ownerFullName
+        self.isHandwritten = isHandwritten
+        self.confidenceScore = confidenceScore
+        self.uncertainFields = uncertainFields
+        self.userCorrected = userCorrected
+        self.needsUpload = needsUpload
+        self.localUpdatedAt = localUpdatedAt
         self.lineItems = lineItems
         self.asset = asset
         self.frappeSync = frappeSync
         self.createdAt = createdAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decode(UUID.self, forKey: .id)
+        self.documentType = try c.decodeIfPresent(DocumentType.self, forKey: .documentType) ?? .receipt
+        self.scope = try c.decodeIfPresent(ExpenseScope.self, forKey: .scope) ?? .business
+        self.status = try c.decodeIfPresent(ReceiptStatus.self, forKey: .status) ?? .readyForAI
+        self.merchant = try c.decodeIfPresent(String.self, forKey: .merchant) ?? ""
+        self.transactionDate = try c.decodeIfPresent(Date.self, forKey: .transactionDate) ?? Date()
+        self.currency = try c.decodeIfPresent(String.self, forKey: .currency) ?? "USD"
+        self.subtotal = try c.decodeIfPresent(Double.self, forKey: .subtotal)
+        self.taxAmount = try c.decodeIfPresent(Double.self, forKey: .taxAmount)
+        self.total = try c.decodeIfPresent(Double.self, forKey: .total)
+        self.category = try c.decodeIfPresent(String.self, forKey: .category) ?? "Uncategorized"
+        self.paymentMethod = try c.decodeIfPresent(String.self, forKey: .paymentMethod) ?? ""
+        self.notes = try c.decodeIfPresent(String.self, forKey: .notes) ?? ""
+        self.ocrText = try c.decodeIfPresent(String.self, forKey: .ocrText)
+        self.owner = try c.decodeIfPresent(String.self, forKey: .owner)
+        self.ownerFullName = try c.decodeIfPresent(String.self, forKey: .ownerFullName)
+        self.isHandwritten = try c.decodeIfPresent(Bool.self, forKey: .isHandwritten) ?? false
+        self.confidenceScore = try c.decodeIfPresent(Double.self, forKey: .confidenceScore)
+        self.uncertainFields = try c.decodeIfPresent([String].self, forKey: .uncertainFields) ?? []
+        self.userCorrected = try c.decodeIfPresent(Bool.self, forKey: .userCorrected) ?? false
+        self.needsUpload = try c.decodeIfPresent(Bool.self, forKey: .needsUpload) ?? false
+        self.localUpdatedAt = try c.decodeIfPresent(Date.self, forKey: .localUpdatedAt)
+        self.lineItems = try c.decodeIfPresent([LineItem].self, forKey: .lineItems) ?? []
+        self.asset = try c.decodeIfPresent(ReceiptAsset.self, forKey: .asset)
+        self.frappeSync = try c.decodeIfPresent(FrappeSyncMeta.self, forKey: .frappeSync) ?? FrappeSyncMeta()
+        self.createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
+    }
+
+    /// True when the scan has uncertain fields that benefit from a quick user check.
+    public var needsReview: Bool {
+        !uncertainFields.isEmpty && !userCorrected && status != .extracted && status != .synced
     }
 
     /// Display-friendly merchant title when AI extraction has not run yet.
@@ -302,4 +446,33 @@ public enum ReceiptCategories {
         "Health",
         "Uncategorized"
     ]
+
+    public static func iconName(for category: String) -> String {
+        let lower = category.lowercased()
+        if lower.contains("meal") || lower.contains("food") || lower.contains("cafe") || lower.contains("coffee") {
+            return "fork.knife"
+        }
+        if lower.contains("transport") || lower.contains("travel") || lower.contains("fuel") {
+            return "car"
+        }
+        if lower.contains("software") || lower.contains("tool") || lower.contains("cloud") {
+            return "laptopcomputer"
+        }
+        if lower.contains("office") || lower.contains("equip") {
+            return "desktopcomputer"
+        }
+        if lower.contains("grocer") || lower.contains("market") {
+            return "cart"
+        }
+        if lower.contains("util") || lower.contains("internet") || lower.contains("power") {
+            return "bolt"
+        }
+        if lower.contains("service") || lower.contains("consult") || lower.contains("legal") {
+            return "briefcase"
+        }
+        if lower.contains("health") || lower.contains("med") || lower.contains("pharm") {
+            return "cross.case"
+        }
+        return "tag"
+    }
 }

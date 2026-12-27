@@ -1,0 +1,866 @@
+package com.fi.web
+
+import kotlinx.browser.document
+import kotlinx.browser.localStorage
+import kotlinx.browser.window
+import org.w3c.dom.Element
+import org.w3c.dom.HTMLInputElement
+import org.w3c.fetch.Headers
+import org.w3c.fetch.RequestInit
+import org.w3c.files.FileReader
+import kotlin.js.Promise
+import kotlin.js.json
+
+/**
+ * Pure Kotlin/JS management web app for Fi (`https://fi.bantoo.app/manage`).
+ * Talks directly to same-origin `/api/method/fi.api.*` using token auth stored in localStorage.
+ */
+object FiWebInfo {
+    const val VERSION = "0.3.0.0"
+    const val AUTHOR = "Adam Dawoodjee"
+    const val AUTHOR_URL = "https://adam.dawoodjee.com"
+    const val GITHUB_URL = "https://github.com/dawoodjee/fi-app"
+    const val LANDING_URL = "/"
+}
+
+private const val TOKEN_KEY = "fi_web_token_v3"
+private const val PROFILE_KEY = "fi_web_profile_v3"
+
+private var authToken: String = localStorage.getItem(TOKEN_KEY) ?: ""
+private var profile: dynamic = try {
+    val raw = localStorage.getItem(PROFILE_KEY)
+    if (raw != null && raw.isNotEmpty()) JSON.parse(raw) else null
+} catch (_: Throwable) { null }
+
+private var receipts: Array<dynamic> = emptyArray()
+private var priceRows: Array<dynamic> = emptyArray()
+private var activeTab: String = "receipts"
+private var scopeFilter: String = "all"
+private var searchQuery: String = ""
+private var activeCurrency: String = ""
+private var selectedReceipt: dynamic = null
+private var selectedImageB64: String? = null
+private var statusBanner: String? = null
+private var errorBanner: String? = null
+private var inviteLinkResult: dynamic = null
+private var isLoading: Boolean = false
+private var showSplash: Boolean = true
+
+fun main() {
+    injectStyles()
+    render()
+    window.setTimeout({
+        showSplash = false
+        render()
+        if (authToken.isNotEmpty()) {
+            loadAllData()
+        }
+    }, 850)
+}
+
+private fun injectStyles() {
+    if (document.getElementById("fi-styles") != null) return
+    val style = document.createElement("style")
+    style.id = "fi-styles"
+    style.textContent = """
+        :root {
+            --bg: #F5F5F7;
+            --card: #FFFFFF;
+            --ink: #111113;
+            --muted: #6B7280;
+            --line: rgba(17,17,19,0.08);
+            --green: #16A34A;
+            --orange: #D97706;
+            --indigo: #4F46E5;
+            --red: #DC2626;
+        }
+        * { box-sizing: border-box; }
+        body {
+            margin: 0;
+            background: var(--bg);
+            color: var(--ink);
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+            -webkit-font-smoothing: antialiased;
+        }
+        .mono { font-family: "Space Mono", ui-monospace, SFMono-Regular, Menlo, monospace; }
+        .splash {
+            position: fixed; inset: 0; background: #111113; color: #FAF9F6;
+            display: flex; flex-direction: column; align-items: center; justify-content: center;
+            gap: 12px; z-index: 9999;
+        }
+        .fi-badge {
+            display: inline-flex; align-items: center; justify-content: center;
+            background: #111113; color: #FAF9F6; border-radius: 10px;
+            font-family: "Space Mono", monospace; font-weight: 400; letter-spacing: 0;
+            user-select: none; flex-shrink: 0;
+        }
+        .topbar {
+            background: var(--card); border-bottom: 1px solid var(--line);
+            position: sticky; top: 0; z-index: 50;
+        }
+        .topbar-inner {
+            max-width: 1120px; margin: 0 auto; padding: 12px 20px;
+            display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
+        }
+        .nav-tabs { display: flex; gap: 6px; margin-left: 8px; flex-wrap: wrap; }
+        .container { max-width: 1120px; margin: 0 auto; padding: 20px; display: flex; flex-direction: column; gap: 16px; }
+        .card {
+            background: var(--card); border: 1px solid var(--line);
+            border-radius: 16px; padding: 18px;
+        }
+        .row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+        .spacer { flex: 1; }
+        .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
+        .btn {
+            border: 1px solid var(--line); background: #fff; color: var(--ink);
+            border-radius: 10px; padding: 8px 14px; font-size: 13px; font-weight: 600;
+            cursor: pointer; transition: opacity .15s;
+        }
+        .btn:hover { opacity: .82; }
+        .btn-primary { background: #111113; color: #FAF9F6; border-color: #111113; }
+        .btn-danger { color: var(--red); border-color: rgba(220,38,38,0.2); }
+        .btn-green { color: var(--green); border-color: rgba(22,163,74,0.25); }
+        .chip {
+            border: none; background: rgba(17,17,19,0.06); color: var(--ink);
+            border-radius: 999px; padding: 6px 12px; font-size: 12px; font-weight: 500; cursor: pointer;
+        }
+        .chip.active { background: #111113; color: #FAF9F6; }
+        .pill {
+            display: inline-block; border-radius: 999px; padding: 2px 8px;
+            font-size: 11px; font-weight: 600;
+        }
+        .pill-green { background: rgba(22,163,74,0.12); color: var(--green); }
+        .pill-orange { background: rgba(217,119,6,0.12); color: var(--orange); }
+        .pill-indigo { background: rgba(79,70,229,0.12); color: var(--indigo); }
+        .pill-gray { background: rgba(17,17,19,0.06); color: var(--muted); }
+        input, select, textarea {
+            border: 1px solid var(--line); border-radius: 10px; padding: 9px 12px;
+            font-size: 13px; background: #fff; color: var(--ink); font-family: inherit;
+        }
+        input:focus, select:focus, textarea:focus { outline: 2px solid #111113; outline-offset: -1px; }
+        .table-wrap { overflow-x: auto; }
+        table { width: 100%; border-collapse: collapse; font-size: 13px; }
+        th { text-align: left; color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .04em; padding: 10px 8px; border-bottom: 1px solid var(--line); }
+        td { padding: 11px 8px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+        tr.clickable:hover { background: rgba(17,17,19,0.025); cursor: pointer; }
+        .bar-bg { height: 7px; border-radius: 99px; background: rgba(17,17,19,0.08); overflow: hidden; }
+        .bar-fill { height: 100%; border-radius: 99px; background: #111113; }
+        .modal-bg {
+            position: fixed; inset: 0; background: rgba(0,0,0,0.45);
+            display: flex; align-items: center; justify-content: center; padding: 16px; z-index: 200;
+        }
+        .modal {
+            background: var(--card); border-radius: 18px; max-width: 760px; width: 100%;
+            max-height: 92vh; overflow-y: auto; padding: 20px; border: 1px solid var(--line);
+        }
+        .banner { padding: 10px 14px; border-radius: 12px; font-size: 13px; font-weight: 500; }
+        .banner-ok { background: rgba(22,163,74,0.10); color: var(--green); }
+        .banner-err { background: rgba(220,38,38,0.10); color: var(--red); }
+        .muted { color: var(--muted); }
+        .small { font-size: 12px; }
+        .label { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+        .footer {
+            max-width: 1120px; margin: 16px auto 32px; padding: 0 20px;
+            display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+            color: var(--muted); font-size: 12px;
+        }
+        .footer a { color: var(--ink); text-decoration: none; font-weight: 500; }
+        .footer a:hover { text-decoration: underline; }
+    """.trimIndent()
+    document.head?.appendChild(style)
+}
+
+private fun apiCall(method: String, path: String, body: dynamic = null): Promise<dynamic> {
+    val headers = Headers()
+    headers.append("Accept", "application/json")
+    if (authToken.isNotEmpty()) {
+        headers.append("Authorization", "token $authToken")
+    }
+    var bodyStr: String? = null
+    if (body != null) {
+        headers.append("Content-Type", "application/json; charset=utf-8")
+        bodyStr = JSON.stringify(body)
+    }
+    val init = RequestInit(method = method, headers = headers, body = bodyStr)
+    return window.fetch(path, init).then { resp ->
+        resp.text().then { txt ->
+            val parsed: dynamic = try { if (txt.isNotEmpty()) JSON.parse(txt) else js("{}") } catch (_: Throwable) { js("{}") }
+            if (!resp.ok) {
+                val msg = extractError(parsed) ?: "HTTP ${resp.status}"
+                throw Exception(msg)
+            }
+            parsed.message
+        }
+    }
+}
+
+private fun extractError(obj: dynamic): String? {
+    try {
+        val sm = obj?._server_messages as? String
+        if (!sm.isNullOrEmpty()) {
+            val arr: dynamic = JSON.parse(sm)
+            val inner: dynamic = JSON.parse(arr[0] as String)
+            val m = inner?.message as? String
+            if (!m.isNullOrEmpty()) return m
+        }
+        val exc = obj?.exc_type as? String
+        if (exc == "AuthenticationError") return "Invalid email or password."
+        val msg = obj?.message as? String
+        if (!msg.isNullOrEmpty()) return msg
+    } catch (_: Throwable) {}
+    return null
+}
+
+private fun money(amount: Double, currency: String): String {
+    val c = currency.uppercase().ifBlank { "ZMW" }
+    val num = amount.asDynamic().toLocaleString("en-US", json("minimumFractionDigits" to 2, "maximumFractionDigits" to 2)) as String
+    return when (c) {
+        "USD" -> "$$num"
+        "EUR" -> "€$num"
+        "GBP" -> "£$num"
+        "ZMW" -> "K$num"
+        "ZAR" -> "R$num"
+        else -> "$c $num"
+    }
+}
+
+private fun esc(s: String?): String = (s ?: "")
+    .replace("&", "&amp;")
+    .replace("<", "&lt;")
+    .replace(">", "&gt;")
+    .replace("\"", "&quot;")
+
+private fun categoriesList(): List<String> {
+    val arr = profile?.categories
+    if (arr != null && (arr.length as Int) > 0) {
+        val out = mutableListOf<String>()
+        for (i in 0 until (arr.length as Int)) {
+            val s = arr[i] as? String
+            if (!s.isNullOrBlank()) out.add(s)
+        }
+        if (out.isNotEmpty()) return out
+    }
+    return listOf("Meals & Supplies", "Transport & Travel", "Software & Tools", "Office & Equipment", "Groceries", "Utilities & Internet", "Professional Services", "Health", "Uncategorized")
+}
+
+private fun loadAllData() {
+    isLoading = true
+    errorBanner = null
+    render()
+    apiCall("GET", "/api/method/fi.api.me").then<dynamic> { me: dynamic ->
+        profile = me
+        localStorage.setItem(PROFILE_KEY, JSON.stringify(me))
+        if (activeCurrency.isEmpty()) {
+            activeCurrency = (me?.default_currency as? String) ?: "ZMW"
+        }
+        apiCall("GET", "/api/method/fi.api.list_receipts?limit=200")
+    }.then<dynamic> { list: dynamic ->
+        receipts = list as Array<dynamic>
+        apiCall("GET", "/api/method/fi.api.price_comparison?limit=150")
+    }.then<Unit> { prices: dynamic ->
+        priceRows = prices as Array<dynamic>
+        isLoading = false
+        render()
+    }.catch { err: Throwable ->
+        isLoading = false
+        errorBanner = err.message ?: "Failed to load data."
+        render()
+    }
+}
+
+private fun render() {
+    val root = document.getElementById("fi-root") ?: return
+    if (showSplash) {
+        root.innerHTML = """
+            <div class="splash">
+                <div class="fi-badge" style="width:76px;height:76px;font-size:34px;border-radius:20px;border:1px solid rgba(255,255,255,0.12)">Fi</div>
+                <div class="mono small" style="opacity:.7">v${FiWebInfo.VERSION}</div>
+                <div class="small" style="opacity:.55">Made by ${FiWebInfo.AUTHOR}</div>
+            </div>
+        """.trimIndent()
+        return
+    }
+
+    if (authToken.isEmpty() || profile == null) {
+        root.innerHTML = renderLogin()
+        bindLogin()
+        return
+    }
+
+    val company = esc((profile?.company_name as? String)?.ifBlank { "Workspace" } ?: "Workspace")
+    val stage = (profile?.workspace_stage as? String) ?: "pilot"
+    val fullName = esc((profile?.full_name as? String) ?: (profile?.user as? String) ?: "")
+    val roleLabel = if (profile?.is_system_manager == true) "Admin" else "Member"
+
+    val bodyHtml = when (activeTab) {
+        "insights" -> renderInsights()
+        "settings" -> renderSettings()
+        else -> renderReceipts()
+    }
+
+    val modalHtml = if (selectedReceipt != null) renderReceiptModal(selectedReceipt) else ""
+
+    root.innerHTML = """
+        <div class="topbar">
+            <div class="topbar-inner">
+                <a href="${FiWebInfo.LANDING_URL}" style="display:flex;align-items:center;gap:10px;text-decoration:none;color:inherit">
+                    <div class="fi-badge" style="width:32px;height:32px;font-size:15px">Fi</div>
+                    <div>
+                        <div style="font-weight:600;font-size:14px;line-height:1.1">$company <span class="pill ${if (stage == "live") "pill-green" else "pill-orange"}" style="margin-left:4px">${if (stage == "live") "Live" else "Pilot"}</span></div>
+                        <div class="small muted">$fullName · $roleLabel</div>
+                    </div>
+                </a>
+                <div class="nav-tabs">
+                    <button class="chip ${if (activeTab == "receipts") "active" else ""}" data-tab="receipts">Receipts</button>
+                    <button class="chip ${if (activeTab == "insights") "active" else ""}" data-tab="insights">Insights</button>
+                    <button class="chip ${if (activeTab == "settings") "active" else ""}" data-tab="settings">Team &amp; Settings</button>
+                </div>
+                <div class="spacer"></div>
+                <button class="btn" id="btn-refresh">${if (isLoading) "Loading…" else "Refresh"}</button>
+                <button class="btn" id="btn-signout">Sign Out</button>
+            </div>
+        </div>
+        <div class="container">
+            ${if (statusBanner != null) """<div class="banner banner-ok">${esc(statusBanner)}</div>""" else ""}
+            ${if (errorBanner != null) """<div class="banner banner-err">${esc(errorBanner)}</div>""" else ""}
+            $bodyHtml
+        </div>
+        <div class="footer">
+            <div><strong style="color:#111113">Fi</strong> <span class="mono">v${FiWebInfo.VERSION}</span> · Kotlin/JS Web Management</div>
+            <div>
+                <a href="${FiWebInfo.AUTHOR_URL}" target="_blank" rel="noopener">Made by ${FiWebInfo.AUTHOR}</a>
+                &nbsp;·&nbsp;
+                <a href="${FiWebInfo.GITHUB_URL}" target="_blank" rel="noopener">GitHub</a>
+                &nbsp;·&nbsp;
+                <a href="/app">Frappe Desk</a>
+            </div>
+        </div>
+        $modalHtml
+    """.trimIndent()
+
+    bindTopBar()
+    when (activeTab) {
+        "insights" -> bindInsights()
+        "settings" -> bindSettings()
+        else -> bindReceipts()
+    }
+    if (selectedReceipt != null) bindReceiptModal()
+}
+
+private fun renderLogin(): String = """
+    <div style="min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px">
+        <div class="card" style="max-width:400px;width:100%;display:flex;flex-direction:column;gap:14px">
+            <div class="row">
+                <div class="fi-badge" style="width:44px;height:44px;font-size:20px;border-radius:12px">Fi</div>
+                <div>
+                    <div style="font-size:18px;font-weight:700">Sign in to Fi</div>
+                    <div class="small muted">Manage receipts, budgets &amp; team</div>
+                </div>
+            </div>
+            ${if (errorBanner != null) """<div class="banner banner-err">${esc(errorBanner)}</div>""" else ""}
+            <input id="login-email" type="email" placeholder="you@company.com" autocomplete="username">
+            <input id="login-pwd" type="password" placeholder="Password" autocomplete="current-password">
+            <button class="btn btn-primary" id="btn-login" style="padding:11px">Sign In</button>
+            <div class="small muted" style="text-align:center">
+                <a href="${FiWebInfo.LANDING_URL}" style="color:var(--ink)">← Back</a>
+                &nbsp;·&nbsp;
+                <a href="${FiWebInfo.AUTHOR_URL}" target="_blank" rel="noopener" style="color:var(--ink)">Made by ${FiWebInfo.AUTHOR}</a>
+                &nbsp;·&nbsp;
+                <a href="${FiWebInfo.GITHUB_URL}" target="_blank" rel="noopener" style="color:var(--ink)">GitHub</a>
+            </div>
+            <div class="mono small muted" style="text-align:center">v${FiWebInfo.VERSION}</div>
+        </div>
+    </div>
+""".trimIndent()
+
+private fun bindLogin() {
+    document.getElementById("btn-login")?.addEventListener("click", {
+        val email = (document.getElementById("login-email") as? HTMLInputElement)?.value?.trim().orEmpty()
+        val pwd = (document.getElementById("login-pwd") as? HTMLInputElement)?.value.orEmpty()
+        if (email.isEmpty() || pwd.isEmpty()) return@addEventListener
+        errorBanner = null
+        apiCall("POST", "/api/method/fi.api.login", json("usr" to email, "pwd" to pwd, "device" to "Fi Web (Kotlin/JS)"))
+            .then<Unit> { res: dynamic ->
+                val key = res?.api_key as? String ?: ""
+                val secret = res?.api_secret as? String ?: ""
+                authToken = "$key:$secret"
+                profile = res
+                localStorage.setItem(TOKEN_KEY, authToken)
+                localStorage.setItem(PROFILE_KEY, JSON.stringify(res))
+                loadAllData()
+            }.catch { err: Throwable ->
+                errorBanner = err.message ?: "Login failed."
+                render()
+            }
+    })
+}
+
+private fun filteredReceipts(): List<dynamic> {
+    val needle = searchQuery.trim().lowercase()
+    return receipts.filter { r ->
+        if (scopeFilter != "all" && (r.scope as? String) != scopeFilter) return@filter false
+        if (needle.isNotEmpty()) {
+            val hay = "${r.merchant ?: ""} ${r.category ?: ""} ${r.notes ?: ""}".lowercase()
+            if (!hay.contains(needle)) return@filter false
+        }
+        true
+    }
+}
+
+private fun renderReceipts(): String {
+    val items = filteredReceipts()
+    val defCur = (profile?.default_currency as? String) ?: "ZMW"
+    val curItems = items.filter { ((it.currency as? String) ?: defCur).uppercase() == defCur.uppercase() }
+    val totalSpend = curItems.sumOf { (it.total as? Number)?.toDouble() ?: 0.0 }
+    val bizSpend = curItems.filter { it.scope == "business" }.sumOf { (it.total as? Number)?.toDouble() ?: 0.0 }
+    val perSpend = curItems.filter { it.scope == "personal" }.sumOf { (it.total as? Number)?.toDouble() ?: 0.0 }
+
+    val rowsHtml = if (items.isEmpty()) {
+        """<tr><td colspan="6" class="muted" style="text-align:center;padding:30px">No receipts found. Upload a receipt or scan with the Fi mobile app.</td></tr>"""
+    } else {
+        items.joinToString("\n") { r ->
+            val id = esc(r.id as? String)
+            val merch = esc((r.merchant as? String)?.ifBlank { "Untitled" } ?: "Untitled")
+            val date = esc(((r.transactionDate as? String) ?: "").take(10))
+            val cat = esc((r.category as? String) ?: "Uncategorized")
+            val status = (r.status as? String) ?: "ready_for_ai"
+            val statusPill = when (status) {
+                "extracted", "synced" -> """<span class="pill pill-green">Verified</span>"""
+                "captured" -> """<span class="pill pill-gray">Saved</span>"""
+                else -> """<span class="pill pill-orange">Processing</span>"""
+            }
+            val handPill = if (r.isHandwritten == true) """ <span class="pill pill-indigo">Handwritten</span>""" else ""
+            val cur = (r.currency as? String) ?: defCur
+            val amt = (r.total as? Number)?.toDouble()?.let { money(it, cur) } ?: "—"
+            val owner = esc((r.ownerFullName as? String) ?: "")
+            """
+            <tr class="clickable" data-open-id="$id">
+                <td><strong>$merch</strong><div class="small muted">$date · $owner</div></td>
+                <td><span class="pill pill-gray">$cat</span></td>
+                <td>${esc((r.scope as? String ?: "business").replaceFirstChar { it.uppercaseChar() })}</td>
+                <td>$statusPill$handPill</td>
+                <td class="mono" style="text-align:right">$amt</td>
+            </tr>
+            """.trimIndent()
+        }
+    }
+
+    return """
+        <div class="grid-3">
+            <div class="card"><div class="label">Total ($defCur)</div><div class="mono" style="font-size:22px;margin-top:4px">${money(totalSpend, defCur)}</div></div>
+            <div class="card"><div class="label">Business</div><div class="mono" style="font-size:22px;margin-top:4px">${money(bizSpend, defCur)}</div></div>
+            <div class="card"><div class="label">Personal</div><div class="mono" style="font-size:22px;margin-top:4px">${money(perSpend, defCur)}</div></div>
+        </div>
+        <div class="card">
+            <div class="row" style="margin-bottom:14px">
+                <button class="chip ${if (scopeFilter == "all") "active" else ""}" data-scope="all">All</button>
+                <button class="chip ${if (scopeFilter == "business") "active" else ""}" data-scope="business">Business</button>
+                <button class="chip ${if (scopeFilter == "personal") "active" else ""}" data-scope="personal">Personal</button>
+                <input id="search-input" type="search" placeholder="Search merchant or category…" value="${esc(searchQuery)}" style="min-width:220px">
+                <div class="spacer"></div>
+                <label class="btn btn-primary" style="display:inline-flex;align-items:center;gap:6px">
+                    Upload Receipt
+                    <input id="upload-file" type="file" accept="image/*" style="display:none">
+                </label>
+            </div>
+            <div class="table-wrap">
+                <table>
+                    <thead><tr><th>Merchant</th><th>Category</th><th>Scope</th><th>Status</th><th style="text-align:right">Total</th></tr></thead>
+                    <tbody>$rowsHtml</tbody>
+                </table>
+            </div>
+        </div>
+    """.trimIndent()
+}
+
+private fun renderReceiptModal(r: dynamic): String {
+    val merch = esc((r.merchant as? String) ?: "")
+    val cat = (r.category as? String) ?: "Uncategorized"
+    val cur = esc((r.currency as? String) ?: "ZMW")
+    val total = (r.total as? Number)?.toString() ?: ""
+    val tax = (r.taxAmount as? Number)?.toString() ?: ""
+    val scope = (r.scope as? String) ?: "business"
+    val notes = esc((r.notes as? String) ?: "")
+    val remoteName = esc((r.frappeSync?.remoteName as? String) ?: "")
+    val imgHtml = if (!selectedImageB64.isNullOrEmpty()) {
+        """<img src="data:image/jpeg;base64,$selectedImageB64" style="max-width:100%;max-height:360px;border-radius:12px;border:1px solid var(--line)" alt="Receipt">"""
+    } else {
+        """<div class="small muted">No preview image available</div>"""
+    }
+    val catOptions = categoriesList().joinToString("") { c ->
+        """<option value="${esc(c)}" ${if (c.equals(cat, true)) "selected" else ""}>${esc(c)}</option>"""
+    }
+    return """
+        <div class="modal-bg" id="modal-bg">
+            <div class="modal">
+                <div class="row" style="margin-bottom:14px">
+                    <div>
+                        <div style="font-size:18px;font-weight:700">${merch.ifBlank { "Untitled Receipt" }}</div>
+                        <div class="small muted mono">$remoteName</div>
+                    </div>
+                    <div class="spacer"></div>
+                    <button class="btn" id="btn-close-modal">Close</button>
+                </div>
+                <div style="text-align:center;margin-bottom:14px;background:var(--bg);padding:12px;border-radius:12px">$imgHtml</div>
+                <div class="grid-3" style="margin-bottom:10px">
+                    <div><div class="label">Merchant</div><input id="edit-merch" value="$merch" style="width:100%;margin-top:4px"></div>
+                    <div><div class="label">Total</div><input id="edit-total" value="$total" style="width:100%;margin-top:4px"></div>
+                    <div><div class="label">Tax / VAT</div><input id="edit-tax" value="$tax" style="width:100%;margin-top:4px"></div>
+                </div>
+                <div class="grid-3" style="margin-bottom:10px">
+                    <div><div class="label">Category</div><select id="edit-cat" style="width:100%;margin-top:4px">$catOptions</select></div>
+                    <div><div class="label">Scope</div><select id="edit-scope" style="width:100%;margin-top:4px">
+                        <option value="business" ${if (scope == "business") "selected" else ""}>Business</option>
+                        <option value="personal" ${if (scope == "personal") "selected" else ""}>Personal</option>
+                    </select></div>
+                    <div><div class="label">Currency</div><input id="edit-cur" value="$cur" style="width:100%;margin-top:4px"></div>
+                </div>
+                <div style="margin-bottom:14px"><div class="label">Notes</div><textarea id="edit-notes" rows="2" style="width:100%;margin-top:4px">$notes</textarea></div>
+                <div class="row">
+                    <button class="btn btn-danger" id="btn-delete-receipt">Delete</button>
+                    <div class="spacer"></div>
+                    <button class="btn btn-primary" id="btn-save-receipt">Save &amp; Train</button>
+                </div>
+            </div>
+        </div>
+    """.trimIndent()
+}
+
+private fun renderInsights(): String {
+    val curs = receipts.mapNotNull { (it.currency as? String)?.uppercase()?.takeIf { c -> c.isNotBlank() } }.distinct().ifEmpty { listOf("ZMW") }
+    if (activeCurrency !in curs) activeCurrency = curs.first()
+    val scoped = receipts.filter { ((it.currency as? String) ?: "ZMW").uppercase() == activeCurrency }
+    val total = scoped.sumOf { (it.total as? Number)?.toDouble() ?: 0.0 }
+    val tax = scoped.sumOf { (it.taxAmount as? Number)?.toDouble() ?: 0.0 }
+    val biz = scoped.filter { it.scope == "business" }.sumOf { (it.total as? Number)?.toDouble() ?: 0.0 }
+    val per = scoped.filter { it.scope == "personal" }.sumOf { (it.total as? Number)?.toDouble() ?: 0.0 }
+    val bizPct = if (total > 0) ((biz / total) * 100.0).toInt().coerceIn(2, 98) else 50
+
+    val budgetObj = profile?.budgets?.get(activeCurrency)
+    val monthlyLimit = (budgetObj?.monthlyLimit as? Number)?.toDouble() ?: 0.0
+    val budgetPct = if (monthlyLimit > 0) ((total / monthlyLimit) * 100.0).toInt() else 0
+
+    val curChips = curs.joinToString("") { c ->
+        """<button class="chip ${if (c == activeCurrency) "active" else ""}" data-cur="$c">$c</button>"""
+    }
+
+    val priceHtml = if (priceRows.isEmpty()) {
+        """<div class="small muted">Scan itemized receipts to compare vendor unit prices.</div>"""
+    } else {
+        val rows = priceRows.take(15).joinToString("") { p ->
+            val name = esc(p.displayName as? String)
+            val pCur = (p.currency as? String) ?: activeCurrency
+            val low = money((p.lowestUnitPrice as? Number)?.toDouble() ?: 0.0, pCur)
+            val lowM = esc(p.lowestMerchant as? String)
+            val latest = money((p.latestUnitPrice as? Number)?.toDouble() ?: 0.0, pCur)
+            val count = p.observationCount ?: 1
+            """<tr><td><strong>$name</strong></td><td>$lowM</td><td class="mono" style="color:var(--green)">$low</td><td class="mono">$latest</td><td>${count}x</td></tr>"""
+        }
+        """<div class="table-wrap"><table><thead><tr><th>Item</th><th>Best Vendor</th><th>Lowest</th><th>Latest</th><th>Seen</th></tr></thead><tbody>$rows</tbody></table></div>"""
+    }
+
+    return """
+        <div class="row">
+            $curChips
+            <div class="spacer"></div>
+            <button class="btn" id="btn-export-csv">Export CSV</button>
+        </div>
+        <div class="grid-3">
+            <div class="card"><div class="label">Total Spend ($activeCurrency)</div><div class="mono" style="font-size:26px;margin-top:6px">${money(total, activeCurrency)}</div><div class="small muted" style="margin-top:4px">Tax: ${money(tax, activeCurrency)}</div></div>
+            <div class="card">
+                <div class="label">Business vs Personal</div>
+                <div class="bar-bg" style="margin:12px 0"><div class="bar-fill" style="width:${bizPct}%"></div></div>
+                <div class="row small"><span>Business <strong class="mono">${money(biz, activeCurrency)}</strong></span><div class="spacer"></div><span>Personal <strong class="mono">${money(per, activeCurrency)}</strong></span></div>
+            </div>
+            <div class="card">
+                <div class="label">Monthly Budget ($activeCurrency)</div>
+                <div class="row" style="margin-top:8px">
+                    <input id="budget-limit" type="number" step="10" placeholder="Limit" value="${if (monthlyLimit > 0) monthlyLimit.toInt().toString() else ""}" style="width:120px">
+                    <button class="btn btn-primary" id="btn-save-budget">Save</button>
+                </div>
+                ${if (monthlyLimit > 0) """<div class="bar-bg" style="margin:10px 0"><div class="bar-fill" style="width:${budgetPct.coerceIn(0,100)}%;background:${if (budgetPct > 100) "var(--red)" else "#111113"}"></div></div><div class="small muted">${budgetPct}% of ${money(monthlyLimit, activeCurrency)}</div>""" else ""}
+            </div>
+        </div>
+        <div class="card">
+            <div class="label" style="margin-bottom:10px">Price Comparison</div>
+            $priceHtml
+        </div>
+    """.trimIndent()
+}
+
+private fun renderSettings(): String {
+    val isAdmin = profile?.is_system_manager == true
+    val company = esc((profile?.company_name as? String) ?: "")
+    val stage = (profile?.workspace_stage as? String) ?: "pilot"
+    val vis = (profile?.team_visibility as? String) ?: "own_only"
+    val aiMode = (profile?.ai_mode as? String) ?: "shared_mcp"
+    val defCur = esc((profile?.default_currency as? String) ?: "ZMW")
+    val catsHtml = categoriesList().joinToString("") { c ->
+        val rm = if (!c.equals("uncategorized", true)) """ <button class="btn" data-rm-cat="${esc(c)}" style="padding:2px 6px;font-size:11px;margin-left:4px">×</button>""" else ""
+        """<span class="pill pill-gray" style="margin:2px;display:inline-flex;align-items:center">${esc(c)}$rm</span>"""
+    }
+    val inviteHtml = if (inviteLinkResult != null) {
+        val qrPayload = inviteLinkResult.qr_payload as? String ?: ""
+        """<div class="banner banner-ok" style="margin-top:10px">Invite ready for <strong>${esc(inviteLinkResult.user as? String)}</strong> (${esc(inviteLinkResult.role as? String)}).<div class="mono small" style="word-break:break-all;margin-top:4px">${esc(qrPayload)}</div></div>"""
+    } else ""
+
+    val adminSection = if (isAdmin) """
+        <div class="card">
+            <div class="row" style="margin-bottom:12px">
+                <div class="label">Workspace &amp; Company (Admin)</div>
+                <div class="spacer"></div>
+                <span class="pill ${if (stage == "live") "pill-green" else "pill-orange"}">${if (stage == "live") "Live (Locked)" else "Pilot (Editable)"}</span>
+            </div>
+            <div class="grid-3">
+                <div><div class="label">Company Name</div><input id="cfg-company" value="$company" ${if (stage == "live") "disabled" else ""} style="width:100%;margin-top:4px"></div>
+                <div><div class="label">Default Currency</div><input id="cfg-cur" value="$defCur" style="width:100%;margin-top:4px"></div>
+                <div><div class="label">Team Visibility</div><select id="cfg-vis" style="width:100%;margin-top:4px">
+                    <option value="own_only" ${if (vis == "own_only") "selected" else ""}>Members see own</option>
+                    <option value="everyone" ${if (vis == "everyone") "selected" else ""}>Everyone sees all</option>
+                </select></div>
+            </div>
+            <div class="row" style="margin-top:12px">
+                <select id="cfg-ai"><option value="shared_mcp" ${if (aiMode == "shared_mcp") "selected" else ""}>Shared MCP (1 admin)</option><option value="server_api" ${if (aiMode == "server_api") "selected" else ""}>Server AI API</option></select>
+                <div class="spacer"></div>
+                ${if (stage == "pilot") """<button class="btn btn-green" id="btn-go-live">Go Live (Lock Company)</button>""" else """<button class="btn" id="btn-to-pilot">Switch to Pilot</button>"""}
+                <button class="btn btn-primary" id="btn-save-cfg">Save Settings</button>
+            </div>
+        </div>
+        <div class="card">
+            <div class="label" style="margin-bottom:10px">Invite Team Member (QR / Link)</div>
+            <div class="row">
+                <input id="inv-email" type="email" placeholder="teammate@company.com" style="flex:1;min-width:180px">
+                <input id="inv-name" placeholder="Full Name" style="flex:1;min-width:140px">
+                <select id="inv-role"><option value="user">Member</option><option value="admin">Admin</option></select>
+                <button class="btn btn-primary" id="btn-create-invite">Create Invite</button>
+            </div>
+            $inviteHtml
+        </div>
+    """ else ""
+
+    return """
+        $adminSection
+        <div class="card">
+            <div class="label" style="margin-bottom:10px">Categories</div>
+            <div style="margin-bottom:12px">$catsHtml</div>
+            <div class="row">
+                <input id="new-cat" placeholder="Add category…" style="max-width:260px">
+                <button class="btn btn-primary" id="btn-add-cat">Add</button>
+            </div>
+        </div>
+        <div class="card">
+            <div class="row">
+                <div class="fi-badge" style="width:40px;height:40px;font-size:18px">Fi</div>
+                <div>
+                    <div style="font-weight:700">Fi Management Web App</div>
+                    <div class="mono small muted">Version ${FiWebInfo.VERSION} · Pure Kotlin/JS</div>
+                </div>
+                <div class="spacer"></div>
+                <a class="btn" href="${FiWebInfo.AUTHOR_URL}" target="_blank" rel="noopener">Made by ${FiWebInfo.AUTHOR}</a>
+                <a class="btn" href="${FiWebInfo.GITHUB_URL}" target="_blank" rel="noopener">GitHub</a>
+            </div>
+        </div>
+    """.trimIndent()
+}
+
+private fun bindTopBar() {
+    val tabs = document.querySelectorAll("[data-tab]")
+    for (i in 0 until tabs.length) {
+        val el = tabs.item(i) as? Element ?: continue
+        el.addEventListener("click", {
+            activeTab = el.getAttribute("data-tab") ?: "receipts"
+            statusBanner = null; errorBanner = null
+            render()
+        })
+    }
+    document.getElementById("btn-refresh")?.addEventListener("click", { loadAllData() })
+    document.getElementById("btn-signout")?.addEventListener("click", {
+        authToken = ""; profile = null; receipts = emptyArray()
+        localStorage.removeItem(TOKEN_KEY); localStorage.removeItem(PROFILE_KEY)
+        render()
+    })
+}
+
+private fun bindReceipts() {
+    val scopes = document.querySelectorAll("[data-scope]")
+    for (i in 0 until scopes.length) {
+        val el = scopes.item(i) as? Element ?: continue
+        el.addEventListener("click", {
+            scopeFilter = el.getAttribute("data-scope") ?: "all"
+            render()
+        })
+    }
+    document.getElementById("search-input")?.addEventListener("input", { e ->
+        searchQuery = (e.target as? HTMLInputElement)?.value ?: ""
+        render()
+    })
+    document.getElementById("upload-file")?.addEventListener("change", { e ->
+        val input = e.target as? HTMLInputElement ?: return@addEventListener
+        val file = input.files?.item(0) ?: return@addEventListener
+        val reader = FileReader()
+        reader.onload = {
+            val dataUrl = reader.result as? String ?: ""
+            val b64 = dataUrl.substringAfter(",", "")
+            if (b64.isNotEmpty()) {
+                val payload = json(
+                    "documentType" to "receipt",
+                    "scope" to (profile?.default_scope ?: "business"),
+                    "status" to "ready_for_ai",
+                    "currency" to (profile?.default_currency ?: "ZMW"),
+                    "category" to "Uncategorized",
+                    "asset" to json("filename" to file.name, "mimeType" to file.type, "originalBytes" to file.size, "compressedBytes" to file.size, "filter" to "original")
+                )
+                apiCall("POST", "/api/method/fi.api.upload_receipt", json("payload" to payload, "image_base64" to b64, "device" to "Fi Web"))
+                    .then<Unit> { _: dynamic ->
+                        statusBanner = "Uploaded ${file.name}."
+                        loadAllData()
+                    }.catch { err: Throwable -> errorBanner = err.message; render() }
+            }
+            Unit
+        }
+        reader.readAsDataURL(file)
+    })
+    val rows = document.querySelectorAll("[data-open-id]")
+    for (i in 0 until rows.length) {
+        val el = rows.item(i) as? Element ?: continue
+        el.addEventListener("click", {
+            val id = el.getAttribute("data-open-id") ?: return@addEventListener
+            val found = receipts.firstOrNull { (it.id as? String) == id } ?: return@addEventListener
+            selectedReceipt = found
+            selectedImageB64 = null
+            render()
+            val remote = found.frappeSync?.remoteName as? String
+            if (!remote.isNullOrEmpty()) {
+                apiCall("GET", "/api/method/fi.api.get_receipt?name=$remote&include_image=1").then<Unit> { rec: dynamic ->
+                    selectedImageB64 = rec?.imageBase64 as? String
+                    render()
+                }
+            }
+        })
+    }
+}
+
+private fun bindReceiptModal() {
+    document.getElementById("btn-close-modal")?.addEventListener("click", {
+        selectedReceipt = null; selectedImageB64 = null; render()
+    })
+    document.getElementById("btn-save-receipt")?.addEventListener("click", {
+        val r = selectedReceipt ?: return@addEventListener
+        val merch = (document.getElementById("edit-merch") as? HTMLInputElement)?.value?.trim().orEmpty()
+        val total = (document.getElementById("edit-total") as? HTMLInputElement)?.value?.trim()?.toDoubleOrNull()
+        val tax = (document.getElementById("edit-tax") as? HTMLInputElement)?.value?.trim()?.toDoubleOrNull()
+        val cat = (document.getElementById("edit-cat")?.asDynamic()?.value as? String) ?: "Uncategorized"
+        val sc = (document.getElementById("edit-scope")?.asDynamic()?.value as? String) ?: "business"
+        val cur = (document.getElementById("edit-cur") as? HTMLInputElement)?.value?.trim()?.uppercase().orEmpty().ifBlank { "ZMW" }
+        val notes = (document.getElementById("edit-notes")?.asDynamic()?.value as? String) ?: ""
+        val remoteName = r.frappeSync?.remoteName as? String
+
+        val updateData = json(
+            "merchant" to merch, "total" to total, "taxAmount" to tax,
+            "category" to cat, "scope" to sc, "currency" to cur,
+            "notes" to notes, "userCorrected" to true, "status" to "extracted"
+        )
+        apiCall("POST", "/api/method/fi.api.update_extraction", json("name" to remoteName, "data" to updateData))
+            .then<dynamic> { _: dynamic ->
+                apiCall("POST", "/api/method/fi.api.record_correction", json(
+                    "raw_merchant" to (r.merchant ?: merch), "corrected_merchant" to merch,
+                    "category" to cat, "scope" to sc, "currency" to cur, "receipt_id" to r.id
+                ))
+            }.then<Unit> { _: dynamic ->
+                selectedReceipt = null; statusBanner = "Saved & remembered."
+                loadAllData()
+            }.catch { err: Throwable -> errorBanner = err.message; render() }
+    })
+    document.getElementById("btn-delete-receipt")?.addEventListener("click", {
+        val r = selectedReceipt ?: return@addEventListener
+        if (!window.confirm("Delete this receipt?")) return@addEventListener
+        val remoteName = r.frappeSync?.remoteName as? String ?: return@addEventListener
+        apiCall("POST", "/api/method/fi.api.delete_receipt", json("name" to remoteName)).then<Unit> { _: dynamic ->
+            selectedReceipt = null; statusBanner = "Deleted."
+            loadAllData()
+        }.catch { err: Throwable -> errorBanner = err.message; render() }
+    })
+}
+
+private fun bindInsights() {
+    val chips = document.querySelectorAll("[data-cur]")
+    for (i in 0 until chips.length) {
+        val el = chips.item(i) as? Element ?: continue
+        el.addEventListener("click", {
+            activeCurrency = el.getAttribute("data-cur") ?: activeCurrency
+            render()
+        })
+    }
+    document.getElementById("btn-save-budget")?.addEventListener("click", {
+        val lim = (document.getElementById("budget-limit") as? HTMLInputElement)?.value?.trim()?.toDoubleOrNull() ?: 0.0
+        val buds: dynamic = profile?.budgets ?: js("{}")
+        buds[activeCurrency] = json("currency" to activeCurrency, "monthlyLimit" to lim, "categoryLimits" to json())
+        apiCall("POST", "/api/method/fi.api.save_budgets_and_categories", json("budgets_json" to JSON.stringify(buds)))
+            .then<Unit> { me: dynamic ->
+                profile = me; localStorage.setItem(PROFILE_KEY, JSON.stringify(me))
+                statusBanner = "Budget updated."; render()
+            }.catch { err: Throwable -> errorBanner = err.message; render() }
+    })
+    document.getElementById("btn-export-csv")?.addEventListener("click", {
+        val header = "date,merchant,category,scope,status,currency,tax,total\n"
+        val lines = receipts.joinToString("\n") { r ->
+            val d = ((r.transactionDate as? String) ?: "").take(10)
+            val m = "\"${((r.merchant as? String) ?: "").replace("\"", "\"\"")}\""
+            val c = "\"${((r.category as? String) ?: "").replace("\"", "\"\"")}\""
+            "$d,$m,$c,${r.scope ?: ""},${r.status ?: ""},${r.currency ?: ""},${r.taxAmount ?: ""},${r.total ?: ""}"
+        }
+        val blob = org.w3c.files.Blob(arrayOf(header + lines), org.w3c.files.BlobPropertyBag("text/csv;charset=utf-8"))
+        val url = org.w3c.dom.url.URL.createObjectURL(blob)
+        val a = document.createElement("a")
+        a.setAttribute("href", url)
+        a.setAttribute("download", "fi-receipts.csv")
+        a.asDynamic().click()
+    })
+}
+
+private fun bindSettings() {
+    document.getElementById("btn-add-cat")?.addEventListener("click", {
+        val name = (document.getElementById("new-cat") as? HTMLInputElement)?.value?.trim().orEmpty()
+        if (name.isEmpty()) return@addEventListener
+        val list = categoriesList().filterNot { it.equals("uncategorized", true) }.toMutableList()
+        if (list.none { it.equals(name, true) }) list.add(name)
+        list.add("Uncategorized")
+        apiCall("POST", "/api/method/fi.api.save_budgets_and_categories", json("categories_json" to JSON.stringify(list.toTypedArray())))
+            .then<Unit> { me: dynamic -> profile = me; localStorage.setItem(PROFILE_KEY, JSON.stringify(me)); statusBanner = "Category added."; render() }
+    })
+    val rmBtns = document.querySelectorAll("[data-rm-cat]")
+    for (i in 0 until rmBtns.length) {
+        val el = rmBtns.item(i) as? Element ?: continue
+        el.addEventListener("click", {
+            val target = el.getAttribute("data-rm-cat") ?: return@addEventListener
+            val list = categoriesList().filterNot { it.equals(target, true) }
+            apiCall("POST", "/api/method/fi.api.save_budgets_and_categories", json("categories_json" to JSON.stringify(list.toTypedArray())))
+                .then<Unit> { me: dynamic -> profile = me; localStorage.setItem(PROFILE_KEY, JSON.stringify(me)); render() }
+        })
+    }
+    fun saveCfg(nextStage: String?) {
+        val comp = (document.getElementById("cfg-company") as? HTMLInputElement)?.value?.trim() ?: (profile?.company_name as? String ?: "")
+        val cur = (document.getElementById("cfg-cur") as? HTMLInputElement)?.value?.trim()?.uppercase() ?: "ZMW"
+        val vis = (document.getElementById("cfg-vis")?.asDynamic()?.value as? String) ?: "own_only"
+        val ai = (document.getElementById("cfg-ai")?.asDynamic()?.value as? String) ?: "shared_mcp"
+        apiCall("POST", "/api/method/fi.api.update_site_config", json(
+            "company_name" to comp, "workspace_stage" to (nextStage ?: profile?.workspace_stage ?: "pilot"),
+            "default_currency" to cur, "team_visibility" to vis, "ai_mode" to ai
+        )).then<Unit> { me: dynamic ->
+            profile = me; localStorage.setItem(PROFILE_KEY, JSON.stringify(me))
+            statusBanner = "Workspace settings saved."; render()
+        }.catch { err: Throwable -> errorBanner = err.message; render() }
+    }
+    document.getElementById("btn-save-cfg")?.addEventListener("click", { saveCfg(null) })
+    document.getElementById("btn-go-live")?.addEventListener("click", { saveCfg("live") })
+    document.getElementById("btn-to-pilot")?.addEventListener("click", { saveCfg("pilot") })
+    document.getElementById("btn-create-invite")?.addEventListener("click", {
+        val email = (document.getElementById("inv-email") as? HTMLInputElement)?.value?.trim().orEmpty()
+        val name = (document.getElementById("inv-name") as? HTMLInputElement)?.value?.trim().orEmpty()
+        val role = (document.getElementById("inv-role")?.asDynamic()?.value as? String) ?: "user"
+        if (!email.contains("@")) return@addEventListener
+        apiCall("POST", "/api/method/fi.api.create_team_invite", json("email" to email, "full_name" to name, "role" to role))
+            .then<Unit> { res: dynamic -> inviteLinkResult = res; statusBanner = "Invite created."; render() }
+            .catch { err: Throwable -> errorBanner = err.message; render() }
+    })
+}

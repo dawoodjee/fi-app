@@ -76,11 +76,8 @@ struct ReceiptDetailView: View {
                         #endif
                 }
                 .sheet(isPresented: $showEditSheet) {
-                    EditReceiptSheet(receipt: receipt) { updated in
-                        store.updateReceipt(updated)
-                        if store.isSignedIn {
-                            Task { try? await store.syncReceipt(id: updated.id) }
-                        }
+                    EditReceiptSheet(receipt: receipt, categories: store.activeCategories) { updated in
+                        store.recordUserAdjustment(original: receipt, updated: updated)
                     }
                     #if os(macOS)
                     .frame(minWidth: 460, minHeight: 500)
@@ -121,6 +118,27 @@ struct ReceiptDetailView: View {
                 HStack(spacing: 6) {
                     StatusBadge(status: receipt.status)
                     ScopeChip(scope: receipt.scope)
+                    if receipt.isHandwritten {
+                        Label("Handwritten", systemImage: "pencil.line")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.indigo)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(Color.indigo.opacity(0.10), in: Capsule())
+                    }
+                    if receipt.needsReview {
+                        Button {
+                            showEditSheet = true
+                        } label: {
+                            Label("Review", systemImage: "exclamationmark.triangle.fill")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.orange)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .background(Color.orange.opacity(0.12), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
                 Text(ReceiptFormat.mediumDate(receipt.transactionDate))
                     .font(.caption)
@@ -202,7 +220,32 @@ struct ReceiptDetailView: View {
 
     private func fieldsCard(_ receipt: ReceiptRecord) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            fieldRow(icon: "tag", label: "Category", value: receipt.category)
+            // 1-tap category picker (saves correction as training data)
+            VStack(alignment: .leading, spacing: 6) {
+                Label("Category", systemImage: "tag")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(store.activeCategories, id: \.self) { cat in
+                            let selected = receipt.category.caseInsensitiveCompare(cat) == .orderedSame
+                            Button {
+                                var updated = receipt
+                                updated.category = cat
+                                store.recordUserAdjustment(original: receipt, updated: updated)
+                            } label: {
+                                Label(cat, systemImage: ReceiptCategories.iconName(for: cat))
+                                    .font(.caption2.weight(.medium))
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .background(selected ? Color.primary : Color.primary.opacity(0.06), in: Capsule())
+                                    .foregroundStyle(selected ? Color.fiBackground : Color.primary)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
             fieldRow(icon: "doc.text", label: "Type", value: receipt.documentType.displayName)
             if !receipt.paymentMethod.isEmpty {
                 fieldRow(icon: "creditcard", label: "Payment", value: receipt.paymentMethod)
@@ -240,21 +283,39 @@ struct ReceiptDetailView: View {
     }
 
     private func lineItemsCard(_ receipt: ReceiptRecord) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let catalog = ReceiptAnalytics.buildPriceCatalog(from: store.receipts, currency: receipt.currency)
+        return VStack(alignment: .leading, spacing: 10) {
             Label("Items", systemImage: "list.bullet")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
                 .textCase(.uppercase)
 
             ForEach(receipt.lineItems) { item in
+                let norm = ReceiptAnalytics.normalizeItemName(item.description)
+                let match = catalog.first(where: { $0.normalizedName == norm && $0.observations.count >= 2 })
                 HStack(alignment: .top) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(item.description)
                             .font(.subheadline)
-                        Text("\(formatQty(item.quantity)) × \(ReceiptFormat.money(item.unitPrice, currency: receipt.currency))")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                            .monospacedDigit()
+                        HStack(spacing: 6) {
+                            Text("\(formatQty(item.quantity)) × \(ReceiptFormat.money(item.unitPrice, currency: receipt.currency))")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                            if let match {
+                                let unit = item.unitPrice > 0 ? item.unitPrice : item.amount
+                                if unit <= match.lowestUnitPrice + 0.01 {
+                                    Text("Best price")
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(.green)
+                                } else {
+                                    let pct = Int((((unit - match.lowestUnitPrice) / max(0.01, match.lowestUnitPrice)) * 100).rounded())
+                                    Text("+\(pct)% vs \(match.lowestMerchant)")
+                                        .font(.caption2.weight(.medium))
+                                        .foregroundStyle(.orange)
+                                }
+                            }
+                        }
                     }
                     Spacer()
                     Text(ReceiptFormat.money(item.amount, currency: receipt.currency))
@@ -350,6 +411,7 @@ struct ReceiptDetailView: View {
 
 private struct EditReceiptSheet: View {
     let receipt: ReceiptRecord
+    let categories: [String]
     var onSave: (ReceiptRecord) -> Void
     @Environment(\.dismiss) private var dismiss
 
@@ -366,7 +428,7 @@ private struct EditReceiptSheet: View {
             Form {
                 TextField("Merchant", text: $merchant)
                 Picker("Category", selection: $category) {
-                    ForEach(ReceiptCategories.all, id: \.self) { Text($0).tag($0) }
+                    ForEach(categories, id: \.self) { Text($0).tag($0) }
                 }
                 Picker("Scope", selection: $scope) {
                     ForEach(ExpenseScope.allCases) { Text($0.displayName).tag($0) }

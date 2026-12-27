@@ -35,6 +35,8 @@ struct SettingsView: View {
     @State private var adminAIKey = ""
     @State private var isSavingConfig = false
     @State private var configMessage: String?
+    @State private var newCategoryName = ""
+    @State private var showUnlockPilotConfirm = false
 
     @State private var mcpStatusMessage: String?
     @State private var copiedMCPConfig = false
@@ -110,6 +112,7 @@ struct SettingsView: View {
 
             accountsSection
             scanDefaultsSection
+            categoriesSection
 
             // Admin & Technical settings strictly visible to System Manager
             if store.isSystemManager {
@@ -119,8 +122,53 @@ struct SettingsView: View {
                     technicalDetailsSection
                 }
             }
+
+            aboutSection
         }
         .formStyle(.grouped)
+    }
+
+    // MARK: - About & Credits
+
+    private var aboutSection: some View {
+        Section {
+            HStack(spacing: 12) {
+                FiLogoBadge(size: 34)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Fi")
+                        .font(.subheadline.weight(.semibold))
+                    Text("Version \(FiAppInfo.version)")
+                        .font(SpaceMonoFont.regular(size: 11))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+            }
+            .padding(.vertical, 2)
+
+            Link(destination: FiAppInfo.authorURL) {
+                HStack {
+                    Label("Made by \(FiAppInfo.authorName)", systemImage: "globe")
+                        .foregroundStyle(.primary)
+                    Spacer()
+                    Text(FiAppInfo.authorDomain)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            Link(destination: FiAppInfo.githubURL) {
+                HStack {
+                    Label("GitHub", systemImage: "chevron.left.forwardslash.chevron.right")
+                        .foregroundStyle(.primary)
+                    Spacer()
+                    Text("dawoodjee/fi-app")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        } header: {
+            Text("About")
+        }
     }
 
     // MARK: - Accounts & Multi-Site Switcher
@@ -310,13 +358,117 @@ struct SettingsView: View {
         }
     }
 
+    // MARK: - Categories Management
+
+    private var categoriesSection: some View {
+        Section {
+            ForEach(store.activeCategories, id: \.self) { cat in
+                HStack {
+                    Label(cat, systemImage: ReceiptCategories.iconName(for: cat))
+                        .font(.subheadline)
+                    Spacer()
+                }
+                .swipeActions(edge: .trailing) {
+                    if cat.lowercased() != "uncategorized" {
+                        Button("Delete", role: .destructive) {
+                            store.removeCategory(cat)
+                        }
+                    }
+                }
+            }
+            HStack {
+                TextField("Add category…", text: $newCategoryName)
+                Button("Add") {
+                    let trimmed = newCategoryName.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmed.isEmpty {
+                        store.addCustomCategory(trimmed)
+                        newCategoryName = ""
+                    }
+                }
+                .disabled(newCategoryName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        } header: {
+            Text("Categories")
+        }
+    }
+
     // MARK: - Admin Team & AI Routing (System Manager only)
 
     private var teamAndAISection: some View {
         Section {
-            LabeledContent("Company") {
-                TextField("Company name", text: $adminCompanyName)
-                    .multilineTextAlignment(.trailing)
+            HStack {
+                Label("Stage", systemImage: store.workspaceStage == .live ? "checkmark.shield" : "hammer")
+                Spacer()
+                Text(store.workspaceStage.displayName)
+                    .font(.caption.weight(.semibold))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 3)
+                    .background(
+                        (store.workspaceStage == .live ? Color.green : Color.orange).opacity(0.14),
+                        in: Capsule()
+                    )
+                    .foregroundStyle(store.workspaceStage == .live ? .green : .orange)
+            }
+
+            if store.workspaceStage == .pilot {
+                if let suggestions = store.frappeSession?.suggestedCompanies, !suggestions.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(suggestions, id: \.self) { name in
+                                Button {
+                                    adminCompanyName = name
+                                } label: {
+                                    Text(name)
+                                        .font(.caption.weight(.medium))
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 5)
+                                        .background(
+                                            adminCompanyName == name ? Color.primary : Color.primary.opacity(0.06),
+                                            in: Capsule()
+                                        )
+                                        .foregroundStyle(adminCompanyName == name ? Color.fiBackground : Color.primary)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                }
+
+                LabeledContent("Company") {
+                    TextField("Company name", text: $adminCompanyName)
+                        .multilineTextAlignment(.trailing)
+                }
+
+                Button {
+                    saveAdminConfig(stage: .live)
+                } label: {
+                    Label("Go Live (Lock Company)", systemImage: "checkmark.seal.fill")
+                        .fontWeight(.semibold)
+                        .foregroundStyle(.green)
+                }
+                .disabled(isSavingConfig || adminCompanyName.trimmingCharacters(in: .whitespaces).isEmpty)
+            } else {
+                LabeledContent("Company") {
+                    Text(store.activeCompanyName)
+                        .foregroundStyle(.secondary)
+                }
+                Button("Switch back to Pilot…") {
+                    showUnlockPilotConfirm = true
+                }
+                .font(.caption)
+                .foregroundStyle(.orange)
+                .confirmationDialog(
+                    "Switch to Pilot mode?",
+                    isPresented: $showUnlockPilotConfirm,
+                    titleVisibility: .visible
+                ) {
+                    Button("Switch to Pilot") {
+                        saveAdminConfig(stage: .pilot)
+                    }
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    Text("This unlocks the Company name so you can change it.")
+                }
             }
 
             Picker("Currency", selection: $adminCurrency) {
@@ -494,7 +646,7 @@ struct SettingsView: View {
         }
     }
 
-    private func saveAdminConfig() {
+    private func saveAdminConfig(stage: WorkspaceStage? = nil) {
         guard let s = store.frappeSession else { return }
         isSavingConfig = true
         configMessage = nil
@@ -502,6 +654,7 @@ struct SettingsView: View {
             do {
                 try await store.saveCompanySetup(
                     companyName: adminCompanyName,
+                    workspaceStage: stage ?? store.workspaceStage,
                     defaultCurrency: adminCurrency,
                     defaultScope: s.defaultScope,
                     teamVisibility: adminTeamVisibility,
@@ -511,7 +664,7 @@ struct SettingsView: View {
                     aiAPIKey: adminAIKey.isEmpty ? nil : adminAIKey
                 )
                 adminAIKey = ""
-                configMessage = "Saved."
+                configMessage = stage == .live ? "Now Live!" : (stage == .pilot ? "Switched to Pilot." : "Saved.")
             } catch {
                 configMessage = error.localizedDescription
             }

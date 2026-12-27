@@ -37,7 +37,7 @@ from pathlib import Path
 from typing import Any
 
 SERVER_NAME = "fi-receipts"
-SERVER_VERSION = "0.1.0"
+SERVER_VERSION = "0.3.0.0"
 SUPPORTED_PROTOCOLS = ("2025-03-26", "2024-11-05")
 DEFAULT_SITE_URL = "https://fi.bantoo.app"
 CONFIG_PATH = Path.home() / ".config" / "fi" / "config.json"
@@ -259,6 +259,43 @@ class FiFrappeClient:
         res = self._request("POST", "/api/method/fi.api.update_extraction", body=body)
         return res.get("message") or {}
 
+    def price_comparison(
+        self,
+        query: str | None = None,
+        currency: str | None = None,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        params: dict[str, Any] = {"limit": max(1, min(int(limit), 300))}
+        if query:
+            params["query"] = query
+        if currency and currency.upper() != "ALL":
+            params["currency"] = currency.upper()
+        res = self._request("GET", "/api/method/fi.api.price_comparison", params=params)
+        msg = res.get("message")
+        return msg if isinstance(msg, list) else []
+
+    def record_correction(
+        self,
+        raw_merchant: str = "",
+        corrected_merchant: str = "",
+        category: str = "",
+        scope: str = "",
+        currency: str = "",
+        ocr_snippet: str = "",
+        receipt_id: str = "",
+    ) -> dict[str, Any]:
+        body = {
+            "raw_merchant": raw_merchant,
+            "corrected_merchant": corrected_merchant,
+            "category": category,
+            "scope": scope,
+            "currency": currency,
+            "ocr_snippet": ocr_snippet,
+            "receipt_id": receipt_id,
+        }
+        res = self._request("POST", "/api/method/fi.api.record_correction", body=body)
+        return res.get("message") or {}
+
     def upload_local_file(
         self,
         file_path: Path,
@@ -466,6 +503,22 @@ TOOLS: list[dict[str, Any]] = [
             "additionalProperties": False,
         },
     },
+    {
+        "name": "fi_price_comparison",
+        "description": (
+            "Compare item unit prices across scanned receipts and invoices to find the lowest-cost vendor, "
+            "latest price, and average price."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "Optional item or merchant search term."},
+                "currency": {"type": "string", "description": "Optional ISO 4217 currency filter (e.g. ZMW, USD)."},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 300},
+            },
+            "additionalProperties": False,
+        },
+    },
 ]
 
 PROMPTS: list[dict[str, Any]] = [
@@ -557,6 +610,8 @@ class FiMCPServer:
                 return self._tool_spending_report(args)
             if name == "fi_export_csv":
                 return self._tool_export_csv(args)
+            if name == "fi_price_comparison":
+                return self._tool_price_comparison(args)
             return self._error_content(f"Unknown tool: {name}")
         except FrappeBackendError as err:
             return self._error_content(str(err))
@@ -630,15 +685,36 @@ class FiMCPServer:
         image_b64 = rec.pop("imageBase64", None)
         mime_type = ((rec.get("asset") or {}).get("mimeType")) or "image/jpeg"
 
-        guide = {
+        categories = list(CATEGORIES)
+        learned_rules: list[dict[str, Any]] = []
+        try:
+            profile = self.client.me()
+            if isinstance(profile.get("categories"), list) and profile["categories"]:
+                categories = [str(c) for c in profile["categories"] if c]
+            if isinstance(profile.get("vendor_rules"), list):
+                learned_rules = [r for r in profile["vendor_rules"] if isinstance(r, dict)][:20]
+        except Exception:
+            pass
+
+        guide: dict[str, Any] = {
             "receipt": rec,
+            "workspace_categories": categories,
             "extraction_instructions": (
                 "Inspect the attached receipt image carefully. Extract merchant, transactionDate (YYYY-MM-DD), "
                 "currency, subtotal, taxAmount, total, paymentMethod, category "
-                f"(one of: {', '.join(CATEGORIES)}), and every line item (description, quantity, unitPrice, amount). "
-                "Cross-check against on_device_ocr_transcript if present, then call `fi_save_extraction` to persist the structured record."
+                f"(one of: {', '.join(categories)}), and every line item (description, quantity, unitPrice, amount). "
+                "Apply any matching learned_user_preferences, cross-check against on_device_ocr_transcript if present, "
+                "and call `fi_save_extraction` to persist the structured record."
             ),
         }
+        if learned_rules:
+            guide["learned_user_preferences"] = learned_rules
+        if rec.get("isHandwritten") or ((rec.get("asset") or {}).get("filter") == "enhanced"):
+            guide["handwritten_notice"] = (
+                "This scan may contain handwritten text or faint pen/pencil ink. Read digits, decimals, "
+                "and totals carefully, verify arithmetic (sum of line items + tax == total), and include "
+                "any ambiguous fields in notes or uncertainFields."
+            )
         if rec.get("ocrText"):
             guide["on_device_ocr_transcript"] = rec["ocrText"]
         content: list[dict[str, Any]] = [{"type": "text", "text": json.dumps(guide, indent=2)}]
@@ -774,7 +850,39 @@ class FiMCPServer:
             "totals_by_category": primary_info["totals_by_category"],
             "top_merchants": primary_info["top_merchants"],
         }
+        try:
+            profile = self.client.me()
+            budgets = profile.get("budgets")
+            if isinstance(budgets, dict) and budgets:
+                budget_status: dict[str, Any] = {}
+                for cur, b_cfg in budgets.items():
+                    if not isinstance(b_cfg, dict):
+                        continue
+                    limit = float(b_cfg.get("monthlyLimit") or 0)
+                    spent = float(by_currency.get(cur, 0.0))
+                    if limit > 0:
+                        budget_status[cur] = {
+                            "monthlyLimit": round(limit, 2),
+                            "spent": round(spent, 2),
+                            "remaining": round(limit - spent, 2),
+                            "usagePercent": round((spent / limit) * 100.0, 1),
+                        }
+                if budget_status:
+                    report["budgets"] = budget_status
+        except Exception:
+            pass
         return self._text_content(report)
+
+    def _tool_price_comparison(self, args: dict[str, Any]) -> dict[str, Any]:
+        query = args.get("query")
+        currency = args.get("currency")
+        limit = int(args.get("limit") or 100)
+        rows = self.client.price_comparison(
+            query=str(query) if query else None,
+            currency=str(currency) if currency else None,
+            limit=limit,
+        )
+        return self._text_content({"count": len(rows), "items": rows})
 
     def _tool_export_csv(self, args: dict[str, Any]) -> dict[str, Any]:
         items = self._filter_for_report(args)

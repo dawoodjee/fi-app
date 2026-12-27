@@ -61,6 +61,7 @@ struct RootNavigationView: View {
     @State private var postScanResult: QuickCaptureResult?
     @State private var lowQualityBanner: String?
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
+    @State private var showSplash = true
 
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -86,6 +87,19 @@ struct RootNavigationView: View {
                 splitLayout
             } else {
                 compactLayout
+            }
+        }
+        .overlay {
+            if showSplash {
+                FiSplashOverlay()
+                    .transition(.opacity)
+                    .zIndex(99)
+            }
+        }
+        .task {
+            try? await Task.sleep(for: .milliseconds(850))
+            withAnimation(.easeOut(duration: 0.35)) {
+                showSplash = false
             }
         }
         .sheet(isPresented: $showScanner) {
@@ -318,6 +332,25 @@ struct RootNavigationView: View {
             }
         }
         .tint(.primary)
+    }
+}
+
+private struct FiSplashOverlay: View {
+    var body: some View {
+        ZStack {
+            Color(red: 0.067, green: 0.067, blue: 0.075)
+                .ignoresSafeArea()
+            VStack(spacing: 14) {
+                FiLogoBadge(size: 72)
+                Text("v\(FiAppInfo.version)")
+                    .font(SpaceMonoFont.regular(size: 13))
+                    .foregroundStyle(Color.white.opacity(0.68))
+                Text("Made by \(FiAppInfo.authorName)")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(Color.white.opacity(0.55))
+            }
+        }
+        .allowsHitTesting(false)
     }
 }
 

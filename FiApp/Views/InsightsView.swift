@@ -46,6 +46,13 @@ struct InsightsView: View {
     @State private var isExportingFile = false
     @State private var statusBanner: String? = nil
     @State private var isPulling = false
+    @State private var showBudgetEditor = false
+    @State private var priceQuery = ""
+    @State private var showPriceScanner = false
+    @State private var showPriceImporter = false
+    @State private var photoPriceMatches: [PhotoPriceMatch] = []
+    @State private var photoPriceRawData: Data? = nil
+    @State private var isCheckingPrice = false
 
     private var report: ReceiptReport {
         ReceiptAnalytics.buildReport(
@@ -104,6 +111,8 @@ struct InsightsView: View {
 
                 filterControlsCard
                 heroSpendCard
+                monthlyBudgetCard
+                priceComparisonCard
                 scopeSplitCard
                 categoriesCard
                 topMerchantsCard
@@ -189,6 +198,41 @@ struct InsightsView: View {
                 showBanner("Saved \(url.lastPathComponent)")
             case .failure(let err):
                 showBanner("Export failed: \(err.localizedDescription)")
+            }
+        }
+        .sheet(isPresented: $showBudgetEditor) {
+            BudgetEditorSheet(
+                currency: report.activeCurrency,
+                categories: store.activeCategories,
+                existing: store.activeBudgets[report.activeCurrency]
+            ) { monthlyLimit, catLimits in
+                store.setBudget(currency: report.activeCurrency, monthlyLimit: monthlyLimit, categoryLimits: catLimits)
+                showBanner("Budget saved")
+            }
+            #if os(macOS)
+            .frame(minWidth: 420, minHeight: 460)
+            #endif
+        }
+        .sheet(isPresented: $showPriceScanner) {
+            DocumentScannerView(
+                onScan: { pages in
+                    showPriceScanner = false
+                    if let first = pages.first { runPhotoPriceCheck(rawData: first) }
+                },
+                onCancel: { showPriceScanner = false }
+            )
+        }
+        .fileImporter(
+            isPresented: $showPriceImporter,
+            allowedContentTypes: [.image],
+            allowsMultipleSelection: false
+        ) { result in
+            if case .success(let urls) = result, let url = urls.first {
+                let accessed = url.startAccessingSecurityScopedResource()
+                defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+                if let data = try? Data(contentsOf: url) {
+                    runPhotoPriceCheck(rawData: data)
+                }
             }
         }
     }
@@ -310,6 +354,213 @@ struct InsightsView: View {
             RoundedRectangle(cornerRadius: 18, style: .continuous)
                 .strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.75)
         )
+    }
+
+    private var monthlyBudgetCard: some View {
+        let monthReport = ReceiptAnalytics.buildReport(store.receipts, period: .thisMonth, scope: selectedScope, currency: report.activeCurrency)
+        let budget = store.activeBudgets[report.activeCurrency]
+        let status = ReceiptAnalytics.evaluateBudget(summary: monthReport.activeCurrencySummary, budget: budget)
+
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label("Monthly Budget", systemImage: "gauge.with.dots.needle.33percent")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .textCase(.uppercase)
+                Spacer()
+                Button(status == nil ? "Set Budget" : "Edit") {
+                    showBudgetEditor = true
+                }
+                .font(.caption.weight(.semibold))
+            }
+
+            if let status {
+                if status.monthlyLimit > 0 {
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack {
+                            Text(ReceiptFormat.money(status.spent, currency: status.currency))
+                                .font(.subheadline.weight(.semibold))
+                                .monospacedDigit()
+                            Text("of \(ReceiptFormat.money(status.monthlyLimit, currency: status.currency))")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Text(status.isOverBudget ? "Over" : "\(ReceiptFormat.money(status.remaining, currency: status.currency)) left")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(status.isOverBudget ? .red : .green)
+                                .monospacedDigit()
+                        }
+                        ProgressView(value: min(1.0, max(0.0, status.usageRatio)))
+                            .tint(status.isOverBudget ? .red : (status.usageRatio > 0.8 ? .orange : .primary))
+                    }
+                }
+                ForEach(status.categoryStatuses.prefix(4)) { cat in
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack {
+                            Label(cat.category, systemImage: ReceiptCategories.iconName(for: cat.category))
+                                .font(.caption)
+                            Spacer()
+                            Text("\(ReceiptFormat.money(cat.spent, currency: status.currency)) / \(ReceiptFormat.money(cat.limit, currency: status.currency))")
+                                .font(.caption2)
+                                .foregroundStyle(cat.isOverBudget ? .red : .secondary)
+                                .monospacedDigit()
+                        }
+                        ProgressView(value: min(1.0, max(0.0, cat.usageRatio)))
+                            .tint(cat.isOverBudget ? .red : .primary.opacity(0.75))
+                    }
+                }
+            } else {
+                Text("Set a monthly spending limit or category caps to track your pace.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(16)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.75)
+        )
+    }
+
+    private var priceComparisonCard: some View {
+        let catalog = ReceiptAnalytics.buildPriceCatalog(
+            from: store.receipts,
+            currency: report.activeCurrency,
+            query: priceQuery
+        )
+
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label("Price Comparison", systemImage: "chart.line.downtrend.xyaxis")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .textCase(.uppercase)
+                Spacer()
+                Button {
+                    #if canImport(UIKit) && canImport(VisionKit) && !targetEnvironment(simulator)
+                    showPriceScanner = true
+                    #else
+                    showPriceImporter = true
+                    #endif
+                } label: {
+                    Label(isCheckingPrice ? "Checking…" : "Compare Photo", systemImage: "camera.viewfinder")
+                        .font(.caption.weight(.semibold))
+                }
+                .disabled(isCheckingPrice)
+            }
+
+            if !photoPriceMatches.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("Photo check results")
+                            .font(.caption.weight(.semibold))
+                        Spacer()
+                        if let raw = photoPriceRawData {
+                            Button("Save as Receipt") {
+                                Task {
+                                    await store.ingestQuickCapture(rawData: raw)
+                                    photoPriceMatches = []
+                                    photoPriceRawData = nil
+                                    showBanner("Saved to Receipts")
+                                }
+                            }
+                            .font(.caption2.weight(.semibold))
+                        }
+                        Button("Clear") {
+                            photoPriceMatches = []
+                            photoPriceRawData = nil
+                        }
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    }
+
+                    ForEach(photoPriceMatches) { m in
+                        HStack {
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(m.scannedItem).font(.caption.weight(.medium))
+                                if let h = m.historical {
+                                    Text("Best: \(ReceiptFormat.money(h.lowestUnitPrice, currency: m.currency)) at \(h.lowestMerchant)")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                } else {
+                                    Text("No prior purchase found")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            Spacer()
+                            VStack(alignment: .trailing, spacing: 1) {
+                                Text(ReceiptFormat.money(m.scannedPrice, currency: m.currency))
+                                    .font(.caption.weight(.semibold))
+                                    .monospacedDigit()
+                                if let delta = m.deltaPercent {
+                                    Text(delta <= 0 ? "Lowest!" : "+\(Int(delta))% vs best")
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(delta <= 0 ? .green : .orange)
+                                }
+                            }
+                        }
+                    }
+                }
+                .padding(10)
+                .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+
+            if !catalog.isEmpty {
+                TextField("Search item or store…", text: $priceQuery)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.caption)
+
+                ForEach(catalog.prefix(6)) { entry in
+                    HStack {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(entry.displayName)
+                                .font(.subheadline.weight(.medium))
+                                .lineLimit(1)
+                            Text("Best at \(entry.lowestMerchant) · \(entry.observations.count)x seen")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                        Spacer()
+                        VStack(alignment: .trailing, spacing: 1) {
+                            Text(ReceiptFormat.money(entry.lowestUnitPrice, currency: entry.currency))
+                                .font(.subheadline.weight(.semibold))
+                                .monospacedDigit()
+                                .foregroundStyle(.green)
+                            if entry.hasSavingsOpportunity {
+                                Text("Last \(ReceiptFormat.money(entry.latestUnitPrice, currency: entry.currency))")
+                                    .font(.caption2)
+                                    .foregroundStyle(.orange)
+                                    .monospacedDigit()
+                            }
+                        }
+                    }
+                }
+            } else {
+                Text("Scan itemized receipts or tap Compare Photo to check prices across stores.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(16)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.75)
+        )
+    }
+
+    private func runPhotoPriceCheck(rawData: Data) {
+        isCheckingPrice = true
+        photoPriceRawData = rawData
+        Task {
+            if let outcome = await store.analyzePhotoForPriceCheck(rawData: rawData) {
+                photoPriceMatches = outcome.matches
+            }
+            isCheckingPrice = false
+        }
     }
 
     private var scopeSplitCard: some View {
@@ -549,5 +800,77 @@ struct InsightsView: View {
 #Preview("Insights") {
     NavigationStack {
         InsightsView(store: ReceiptStore())
+    }
+}
+
+private struct BudgetEditorSheet: View {
+    let currency: String
+    let categories: [String]
+    let existing: CurrencyBudget?
+    var onSave: (Double, [String: Double]) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var monthlyLimitText = ""
+    @State private var categoryTexts: [String: String] = [:]
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Overall Monthly Limit (\(currency))") {
+                    TextField("e.g. 5000", text: $monthlyLimitText)
+                        #if os(iOS)
+                        .keyboardType(.decimalPad)
+                        #endif
+                }
+                Section("By Category (Optional)") {
+                    ForEach(categories.filter { $0.lowercased() != "uncategorized" }, id: \.self) { cat in
+                        LabeledContent {
+                            TextField("0", text: Binding(
+                                get: { categoryTexts[cat] ?? "" },
+                                set: { categoryTexts[cat] = $0 }
+                            ))
+                            .multilineTextAlignment(.trailing)
+                            #if os(iOS)
+                            .keyboardType(.decimalPad)
+                            #endif
+                        } label: {
+                            Label(cat, systemImage: ReceiptCategories.iconName(for: cat))
+                        }
+                    }
+                }
+            }
+            .formStyle(.grouped)
+            .navigationTitle("Budget (\(currency))")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") {
+                        let monthly = Double(monthlyLimitText.trimmingCharacters(in: .whitespaces)) ?? 0
+                        var catLimits: [String: Double] = [:]
+                        for (k, v) in categoryTexts {
+                            if let val = Double(v.trimmingCharacters(in: .whitespaces)), val > 0 {
+                                catLimits[k] = val
+                            }
+                        }
+                        onSave(monthly, catLimits)
+                        dismiss()
+                    }
+                    .fontWeight(.semibold)
+                }
+            }
+            .onAppear {
+                if let existing {
+                    if existing.monthlyLimit > 0 {
+                        monthlyLimitText = String(format: "%.0f", existing.monthlyLimit)
+                    }
+                    for (k, v) in existing.categoryLimits {
+                        categoryTexts[k] = String(format: "%.0f", v)
+                    }
+                }
+            }
+        }
     }
 }

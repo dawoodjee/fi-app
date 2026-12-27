@@ -374,6 +374,19 @@ private struct ReceiptRowView: View {
                 HStack(spacing: 6) {
                     StatusBadge(status: receipt.status)
                     ScopeChip(scope: receipt.scope)
+                    if receipt.isHandwritten {
+                        Image(systemName: "pencil.line")
+                            .font(.caption2)
+                            .foregroundStyle(.indigo)
+                    }
+                    if receipt.needsReview {
+                        Text("Check")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.orange)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.orange.opacity(0.12), in: Capsule())
+                    }
                     if showTechnicalDetails, let asset = receipt.asset {
                         Text(ReceiptFormat.bytes(asset.compressedBytes))
                             .font(.caption2.monospaced())

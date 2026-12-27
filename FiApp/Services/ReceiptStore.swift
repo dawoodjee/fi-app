@@ -16,13 +16,15 @@ public struct QuickCaptureResult: Sendable {
     public let qualityScore: Double
     public let isGoodQuality: Bool
     public let mathVerified: Bool
+    public let isHandwritten: Bool
 }
 
 /// Central observable state for Fi supporting:
+/// - Non-jamming single-flight background upload queue with dirty-edit protection
+/// - Handwritten ink-preserving OCR fallback & uncertainty review flags
+/// - User adjustments saved as training data (VendorRules locally + Frappe)
 /// - Multi-account & multi-site switching with isolated per-account disk caches
-/// - Zero sample/demo clutter (purges legacy `SampleData.sampleIDs` automatically)
-/// - Frappe role awareness (`System Manager`, `Accounts Manager`, `Member`) & company setup
-/// - Coordinate-sorted on-device OCR + quality-gated post-scan flow (`Preview` ↔ `Batch`)
+/// - Custom categories, monthly budgets, Pilot → Go Live company lifecycle, and Photo Price Check
 @Observable
 @MainActor
 public final class ReceiptStore {
@@ -32,7 +34,11 @@ public final class ReceiptStore {
     private static let presetDefaultsKey = "fi.compression.preset.v1"
     private static let postScanModeDefaultsKey = "fi.capture.postScanMode.v1"
     private static let lastScopeDefaultsKey = "fi.capture.lastScope.v1"
+    private static let lastCategoryDefaultsKey = "fi.capture.lastCategory.v1"
     private static let showTechnicalDefaultsKey = "fi.ui.showTechnical.v1"
+    private static let localCategoriesKey = "fi.local.categories.v3"
+    private static let localBudgetsKey = "fi.local.budgets.v3"
+    private static let localVendorRulesKey = "fi.local.vendorRules.v3"
 
     public var receipts: [ReceiptRecord] = []
     public var imageStore: [UUID: Data] = [:]
@@ -47,11 +53,22 @@ public final class ReceiptStore {
     public var isSyncingBatch: Bool = false
     public var lastScanQualityScore: Double? = nil
 
+    public var localCategories: [String] = ReceiptCategories.all
+    public var localBudgets: [String: CurrencyBudget] = [:]
+    public var localVendorRules: [VendorRule] = []
+
+    private var isUploadWorkerRunning = false
+    private var isPullingRemote = false
+    private var syncQueuedAgain = false
+
     public var postScanMode: PostScanBehavior {
         didSet { UserDefaults.standard.set(postScanMode.rawValue, forKey: Self.postScanModeDefaultsKey) }
     }
     public var lastUsedScope: ExpenseScope {
         didSet { UserDefaults.standard.set(lastUsedScope.rawValue, forKey: Self.lastScopeDefaultsKey) }
+    }
+    public var lastUsedCategory: String {
+        didSet { UserDefaults.standard.set(lastUsedCategory, forKey: Self.lastCategoryDefaultsKey) }
     }
     public var showTechnicalDetails: Bool {
         didSet { UserDefaults.standard.set(showTechnicalDetails, forKey: Self.showTechnicalDefaultsKey) }
@@ -75,7 +92,21 @@ public final class ReceiptStore {
             self.lastUsedScope = .business
         }
 
+        self.lastUsedCategory = UserDefaults.standard.string(forKey: Self.lastCategoryDefaultsKey) ?? "Uncategorized"
         self.showTechnicalDetails = UserDefaults.standard.bool(forKey: Self.showTechnicalDefaultsKey)
+
+        if let catsData = UserDefaults.standard.data(forKey: Self.localCategoriesKey),
+           let cats = try? JSONDecoder().decode([String].self, from: catsData), !cats.isEmpty {
+            self.localCategories = cats
+        }
+        if let budData = UserDefaults.standard.data(forKey: Self.localBudgetsKey),
+           let buds = try? JSONDecoder().decode([String: CurrencyBudget].self, from: budData) {
+            self.localBudgets = buds
+        }
+        if let rulesData = UserDefaults.standard.data(forKey: Self.localVendorRulesKey),
+           let rules = try? JSONDecoder().decode([VendorRule].self, from: rulesData) {
+            self.localVendorRules = rules
+        }
 
         if let rawPreset = UserDefaults.standard.string(forKey: Self.presetDefaultsKey),
            let preset = CompressionPreset(rawValue: rawPreset) {
@@ -139,6 +170,42 @@ public final class ReceiptStore {
         frappeSession?.displayCompanyName ?? "Personal"
     }
 
+    public var workspaceStage: WorkspaceStage {
+        frappeSession?.workspaceStage ?? .pilot
+    }
+
+    public var activeCategories: [String] {
+        let remote = frappeSession?.categories ?? []
+        let source = !remote.isEmpty ? remote : localCategories
+        var out: [String] = []
+        var seen = Set<String>()
+        for cat in source {
+            let trimmed = cat.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty && seen.insert(trimmed.lowercased()).inserted {
+                out.append(trimmed)
+            }
+        }
+        if !seen.contains("uncategorized") { out.append("Uncategorized") }
+        return out
+    }
+
+    public var activeBudgets: [String: CurrencyBudget] {
+        if let remote = frappeSession?.budgets, !remote.isEmpty {
+            return remote
+        }
+        return localBudgets
+    }
+
+    public var activeVendorRules: [VendorRule] {
+        var merged = localVendorRules
+        for rule in (frappeSession?.vendorRules ?? []) {
+            if !merged.contains(where: { $0.pattern == rule.pattern }) {
+                merged.append(rule)
+            }
+        }
+        return merged
+    }
+
     public var defaultCurrency: String {
         frappeSession?.defaultCurrency ?? "ZMW"
     }
@@ -149,7 +216,7 @@ public final class ReceiptStore {
     }
 
     public var pendingSyncCount: Int {
-        receipts.filter { !$0.frappeSync.isSynced }.count
+        receipts.filter { $0.needsUpload || !$0.frappeSync.isSynced }.count
     }
 
     public var filteredReceipts: [ReceiptRecord] {
@@ -173,23 +240,25 @@ public final class ReceiptStore {
     // MARK: - Receipt CRUD & Zero-Prompt Capture
 
     public func addReceipt(_ receipt: ReceiptRecord, imageData: Data?) {
-        lastUsedScope = receipt.scope
-        receipts.insert(receipt, at: 0)
+        var mutable = receipt
+        mutable.needsUpload = true
+        mutable.localUpdatedAt = Date()
+        lastUsedScope = mutable.scope
+        if mutable.category != "Uncategorized" && !mutable.category.isEmpty {
+            lastUsedCategory = mutable.category
+        }
+        receipts.insert(mutable, at: 0)
         if let imageData {
-            imageStore[receipt.id] = imageData
-            Self.saveImageToDisk(id: receipt.id, data: imageData)
+            imageStore[mutable.id] = imageData
+            Self.saveImageToDisk(id: mutable.id, data: imageData)
         }
         persistReceipts()
-        if isSignedIn {
-            let id = receipt.id
-            Task {
-                try? await syncReceipt(id: id)
-            }
-        }
+        enqueueBackgroundSync()
     }
 
-    /// Zero-prompt capture pipeline: downsampled decode, edge-crop, adaptive compression,
-    /// coordinate-sorted OCR + math validation + quality scoring, local save, and background upload.
+    /// Zero-prompt capture pipeline: downsampled decode, edge-crop, adaptive ink-preserving filter,
+    /// coordinate-sorted OCR + learned vendor rules + math validation + quality scoring,
+    /// instant local save, and non-jamming background upload.
     @discardableResult
     public func ingestQuickCapture(
         rawData: Data,
@@ -203,15 +272,50 @@ public final class ReceiptStore {
         let targetConfig = compressionConfig
         let targetScope = scope ?? lastUsedScope
         let fallbackCur = defaultCurrency
+        let rules = activeVendorRules
+        let cats = activeCategories
 
         let outcome = await Task.detached(priority: .userInitiated) { () -> (PreparedReceiptImage, QuickParsedReceipt)? in
-            guard let prepared = ImagePrepPipeline.prepare(
+            guard var prepared = ImagePrepPipeline.prepare(
                 rawData: rawData,
                 config: targetConfig,
                 autoDetectDocumentCrop: true
             ) else { return nil }
-            let boxes = await ImagePrepPipeline.recognizeTextBoxes(in: prepared.data)
-            let parsed = ReceiptQuickParser.parse(boxes: boxes, fallbackCurrency: fallbackCur)
+            var boxes = await ImagePrepPipeline.recognizeTextBoxes(in: prepared.data)
+            var parsed = ReceiptQuickParser.parse(
+                boxes: boxes,
+                fallbackCurrency: fallbackCur,
+                vendorRules: rules,
+                customCategories: cats,
+                forceHandwrittenHint: prepared.isLikelyHandwritten
+            )
+
+            // Handwritten / faint-ink fallback: if B&W washout produced low confidence or very sparse text,
+            // re-encode once with ink-preserving `.enhanced` filter and re-run Vision OCR.
+            let avgConf = boxes.isEmpty ? 0.0 : (boxes.map(\.confidence).reduce(0, +) / Double(boxes.count))
+            if prepared.filter == .documentBW && (parsed.cleanedTranscript.count < 24 || avgConf < 0.62) {
+                var enhancedConfig = targetConfig
+                enhancedConfig.filter = .enhanced
+                if let retryPrepared = ImagePrepPipeline.prepare(
+                    rawData: rawData,
+                    config: enhancedConfig,
+                    autoDetectDocumentCrop: true
+                ) {
+                    let retryBoxes = await ImagePrepPipeline.recognizeTextBoxes(in: retryPrepared.data)
+                    let retryParsed = ReceiptQuickParser.parse(
+                        boxes: retryBoxes,
+                        fallbackCurrency: fallbackCur,
+                        vendorRules: rules,
+                        customCategories: cats,
+                        forceHandwrittenHint: true
+                    )
+                    if retryParsed.cleanedTranscript.count >= parsed.cleanedTranscript.count || retryParsed.qualityScore >= parsed.qualityScore {
+                        prepared = retryPrepared
+                        boxes = retryBoxes
+                        parsed = retryParsed
+                    }
+                }
+            }
             return (prepared, parsed)
         }.value
 
@@ -243,6 +347,11 @@ public final class ReceiptStore {
             notes: note.trimmingCharacters(in: .whitespacesAndNewlines),
             owner: frappeSession?.user,
             ownerFullName: frappeSession?.fullName,
+            isHandwritten: parsed.isHandwritten || prepared.isLikelyHandwritten,
+            confidenceScore: parsed.qualityScore,
+            uncertainFields: parsed.uncertainFields,
+            needsUpload: true,
+            localUpdatedAt: Date(),
             asset: asset,
             createdAt: Date()
         )
@@ -253,14 +362,131 @@ public final class ReceiptStore {
             record: record,
             qualityScore: parsed.qualityScore,
             isGoodQuality: parsed.isGoodQuality,
-            mathVerified: parsed.mathVerified
+            mathVerified: parsed.mathVerified,
+            isHandwritten: record.isHandwritten
         )
+    }
+
+    /// Analyze a shelf-tag / quote / receipt photo for instant price comparison without cluttering expenses.
+    public func analyzePhotoForPriceCheck(rawData: Data) async -> (parsed: QuickParsedReceipt, matches: [PhotoPriceMatch], preparedData: Data)? {
+        let fallbackCur = defaultCurrency
+        let rules = activeVendorRules
+        let cats = activeCategories
+        let catalog = ReceiptAnalytics.buildPriceCatalog(from: receipts, currency: fallbackCur)
+
+        var cfg = compressionConfig
+        cfg.filter = .enhanced
+        return await Task.detached(priority: .userInitiated) {
+            guard let prepared = ImagePrepPipeline.prepare(rawData: rawData, config: cfg, autoDetectDocumentCrop: false) else {
+                return nil
+            }
+            let boxes = await ImagePrepPipeline.recognizeTextBoxes(in: prepared.data)
+            let parsed = ReceiptQuickParser.parse(
+                boxes: boxes,
+                fallbackCurrency: fallbackCur,
+                vendorRules: rules,
+                customCategories: cats,
+                forceHandwrittenHint: prepared.isLikelyHandwritten
+            )
+            let matches = ReceiptAnalytics.compareScannedPhoto(parsed: parsed, catalog: catalog, currency: fallbackCur)
+            return (parsed, matches, prepared.data)
+        }.value
     }
 
     public func updateReceipt(_ receipt: ReceiptRecord) {
         guard let index = receipts.firstIndex(where: { $0.id == receipt.id }) else { return }
-        receipts[index] = receipt
+        var mutable = receipt
+        mutable.needsUpload = true
+        mutable.localUpdatedAt = Date()
+        receipts[index] = mutable
         persistReceipts()
+        enqueueBackgroundSync()
+    }
+
+    /// Applies a user adjustment/correction, learns a local + remote VendorRule as training data,
+    /// clears resolved uncertainty flags, and queues a non-blocking background upload.
+    public func recordUserAdjustment(original: ReceiptRecord, updated: ReceiptRecord) {
+        var copy = updated
+        copy.userCorrected = true
+        copy.uncertainFields = []
+        copy.needsUpload = true
+        copy.localUpdatedAt = Date()
+        lastUsedScope = copy.scope
+        if !copy.category.isEmpty && copy.category != "Uncategorized" {
+            lastUsedCategory = copy.category
+        }
+
+        if let index = receipts.firstIndex(where: { $0.id == copy.id }) {
+            receipts[index] = copy
+            persistReceipts()
+        }
+
+        localVendorRules = ReceiptQuickParser.learnRule(
+            original: original,
+            corrected: copy,
+            existingRules: localVendorRules
+        )
+        persistLocalCustomizations()
+        enqueueBackgroundSync()
+
+        if let session = frappeSession {
+            let client = FrappeClient(session: session, deviceName: Self.deviceLabel)
+            let origMerchant = original.merchant
+            Task { [weak self] in
+                if let remoteRules = try? await client.recordCorrection(rawMerchant: origMerchant, corrected: copy), !remoteRules.isEmpty {
+                    await MainActor.run {
+                        self?.localVendorRules = remoteRules
+                        self?.persistLocalCustomizations()
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Categories, Budgets & Pilot → Go Live
+
+    public func addCustomCategory(_ rawName: String) {
+        let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return }
+        var list = activeCategories.filter { $0.lowercased() != "uncategorized" }
+        if !list.contains(where: { $0.caseInsensitiveCompare(name) == .orderedSame }) {
+            list.append(name)
+        }
+        list.append("Uncategorized")
+        localCategories = list
+        persistLocalCustomizations()
+        pushBudgetsAndCategoriesIfSignedIn(categories: list, budgets: nil)
+    }
+
+    public func removeCategory(_ name: String) {
+        guard name.lowercased() != "uncategorized" else { return }
+        let list = activeCategories.filter { $0.caseInsensitiveCompare(name) != .orderedSame }
+        localCategories = list.isEmpty ? ReceiptCategories.all : list
+        persistLocalCustomizations()
+        pushBudgetsAndCategoriesIfSignedIn(categories: localCategories, budgets: nil)
+    }
+
+    public func setBudget(currency: String, monthlyLimit: Double, categoryLimits: [String: Double]) {
+        let cur = currency.uppercased()
+        var buds = activeBudgets
+        if monthlyLimit <= 0 && categoryLimits.values.allSatisfy({ $0 <= 0 }) {
+            buds.removeValue(forKey: cur)
+        } else {
+            buds[cur] = CurrencyBudget(currency: cur, monthlyLimit: monthlyLimit, categoryLimits: categoryLimits)
+        }
+        localBudgets = buds
+        persistLocalCustomizations()
+        pushBudgetsAndCategoriesIfSignedIn(categories: nil, budgets: buds)
+    }
+
+    private func pushBudgetsAndCategoriesIfSignedIn(categories: [String]?, budgets: [String: CurrencyBudget]?) {
+        guard let session = frappeSession else { return }
+        let client = FrappeClient(session: session, deviceName: Self.deviceLabel)
+        Task { [weak self] in
+            if let updated = try? await client.saveBudgetsAndCategories(categories: categories, budgets: budgets) {
+                await MainActor.run { self?.upsertSession(updated) }
+            }
+        }
     }
 
     public func deleteReceipts(at offsets: IndexSet) {
@@ -288,10 +514,10 @@ public final class ReceiptStore {
     public func toggleScope(for id: UUID) {
         guard let index = receipts.firstIndex(where: { $0.id == id }) else { return }
         receipts[index].scope = receipts[index].scope == .business ? .personal : .business
+        receipts[index].needsUpload = true
+        receipts[index].localUpdatedAt = Date()
         persistReceipts()
-        if isSignedIn {
-            Task { try? await syncReceipt(id: id) }
-        }
+        enqueueBackgroundSync()
     }
 
     // MARK: - Multi-Account & Team Auth
@@ -398,6 +624,7 @@ public final class ReceiptStore {
 
     public func saveCompanySetup(
         companyName: String,
+        workspaceStage: WorkspaceStage? = nil,
         defaultCurrency: String,
         defaultScope: ExpenseScope,
         teamVisibility: String,
@@ -410,6 +637,7 @@ public final class ReceiptStore {
         let client = FrappeClient(session: current, deviceName: Self.deviceLabel)
         let updated = try await client.updateSiteConfig(
             companyName: companyName,
+            workspaceStage: workspaceStage,
             defaultCurrency: defaultCurrency,
             defaultScope: defaultScope,
             teamVisibility: teamVisibility,
@@ -447,21 +675,39 @@ public final class ReceiptStore {
         persistAccounts()
     }
 
-    // MARK: - Sync
+    // MARK: - Non-Jamming Serialized Sync Queue
+
+    public func enqueueBackgroundSync() {
+        guard isSignedIn else { return }
+        if isUploadWorkerRunning {
+            syncQueuedAgain = true
+            return
+        }
+        Task { [weak self] in
+            await self?.drainUploadQueue()
+        }
+    }
 
     public func syncReceipt(id: UUID) async throws {
-        guard let index = receipts.firstIndex(where: { $0.id == id }) else { return }
+        guard let session = frappeSession,
+              let snapshot = receipts.first(where: { $0.id == id }) else { return }
+        let snapshotUpdatedAt = snapshot.localUpdatedAt
         lastSyncError = nil
-        guard let session = frappeSession else { return }
-
         let client = FrappeClient(session: session, deviceName: Self.deviceLabel)
         do {
-            let remote = try await client.uploadReceipt(receipts[index], imageData: imageStore[id])
-            receipts[index].frappeSync = remote.frappeSync
-            if remote.status == .extracted || remote.status == .synced {
-                var merged = remote
-                if merged.ocrText == nil { merged.ocrText = receipts[index].ocrText }
-                receipts[index] = merged
+            let remote = try await client.uploadReceipt(snapshot, imageData: imageStore[id])
+            // Always re-lookup by UUID after await so concurrent inserts/deletes never corrupt indices.
+            guard let liveIdx = receipts.firstIndex(where: { $0.id == id }) else { return }
+            let editedDuringUpload = (receipts[liveIdx].localUpdatedAt != snapshotUpdatedAt)
+            receipts[liveIdx].frappeSync = remote.frappeSync
+            if !editedDuringUpload {
+                receipts[liveIdx].needsUpload = false
+                if remote.status == .extracted || remote.status == .synced {
+                    var merged = remote
+                    if merged.ocrText == nil { merged.ocrText = receipts[liveIdx].ocrText }
+                    merged.needsUpload = false
+                    receipts[liveIdx] = merged
+                }
             }
             persistReceipts()
         } catch {
@@ -471,27 +717,63 @@ public final class ReceiptStore {
     }
 
     public func syncAllPending() async {
-        guard isSignedIn, !isSyncingBatch else { return }
-        isSyncingBatch = true
-        defer { isSyncingBatch = false }
+        await drainUploadQueue()
+    }
 
-        let targets = receipts.filter { !$0.frappeSync.isSynced }.map(\.id)
-        for id in targets {
-            try? await syncReceipt(id: id)
+    private func drainUploadQueue() async {
+        guard isSignedIn, !isUploadWorkerRunning else {
+            syncQueuedAgain = true
+            return
         }
+        isUploadWorkerRunning = true
+        isSyncingBatch = true
+        defer {
+            isUploadWorkerRunning = false
+            isSyncingBatch = false
+        }
+
+        var pass = 0
+        repeat {
+            syncQueuedAgain = false
+            pass += 1
+            let targets = receipts.filter { $0.needsUpload || !$0.frappeSync.isSynced }.map(\.id)
+            var hadFailure = false
+            for id in targets {
+                guard isSignedIn else { break }
+                do {
+                    try await syncReceipt(id: id)
+                } catch {
+                    hadFailure = true
+                    // Short backoff so flaky connections never jam the loop.
+                    try? await Task.sleep(for: .milliseconds(pass == 1 ? 1200 : 3000))
+                }
+            }
+            if hadFailure && pass >= 2 { break }
+        } while syncQueuedAgain && pass < 3
     }
 
     public func pullFromFrappe() async throws {
-        guard let session = frappeSession else { return }
+        guard let session = frappeSession, !isPullingRemote else { return }
+        isPullingRemote = true
+        defer { isPullingRemote = false }
+
         let client = FrappeClient(session: session, deviceName: Self.deviceLabel)
         let remoteList = try await client.listReceipts()
         for remote in remoteList {
             if let idx = receipts.firstIndex(where: { $0.id == remote.id }) {
+                // Anti-clobber: never overwrite unsynced local user edits during a background pull.
+                if receipts[idx].needsUpload {
+                    receipts[idx].frappeSync = remote.frappeSync
+                    continue
+                }
                 var merged = remote
                 if merged.ocrText == nil { merged.ocrText = receipts[idx].ocrText }
+                merged.needsUpload = false
                 receipts[idx] = merged
             } else {
-                receipts.insert(remote, at: 0)
+                var cleanRemote = remote
+                cleanRemote.needsUpload = false
+                receipts.insert(cleanRemote, at: 0)
             }
         }
         persistReceipts()
@@ -590,6 +872,18 @@ public final class ReceiptStore {
             UserDefaults.standard.set(activeAccountID, forKey: Self.activeAccountDefaultsKey)
         } else {
             UserDefaults.standard.removeObject(forKey: Self.activeAccountDefaultsKey)
+        }
+    }
+
+    private func persistLocalCustomizations() {
+        if let d = try? JSONEncoder().encode(localCategories) {
+            UserDefaults.standard.set(d, forKey: Self.localCategoriesKey)
+        }
+        if let d = try? JSONEncoder().encode(localBudgets) {
+            UserDefaults.standard.set(d, forKey: Self.localBudgetsKey)
+        }
+        if let d = try? JSONEncoder().encode(localVendorRules) {
+            UserDefaults.standard.set(d, forKey: Self.localVendorRulesKey)
         }
     }
 

@@ -13,6 +13,11 @@ struct PostScanPreviewSheet: View {
     @State private var showTechnicalPrep = false
     @State private var filterMode: ImageFilterMode = .documentBW
     @State private var selectedScope: ExpenseScope = .business
+    @State private var merchantDraft = ""
+    @State private var totalDraft = ""
+    @State private var newCategoryText = ""
+    @State private var showAddCategory = false
+    @State private var adjustmentSaved = false
 
     private var currentRecord: ReceiptRecord {
         store.receipts.first(where: { $0.id == result.record.id }) ?? result.record
@@ -114,6 +119,14 @@ struct PostScanPreviewSheet: View {
                             Text(result.mathVerified ? "Saved · Totals checked" : "Saved automatically")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
+                            if currentRecord.isHandwritten {
+                                Label("Handwritten", systemImage: "pencil.line")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(.indigo)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2)
+                                    .background(Color.indigo.opacity(0.10), in: Capsule())
+                            }
                             Spacer()
                             if store.isSignedIn {
                                 Label(store.activeCompanyName, systemImage: "building.2")
@@ -121,9 +134,93 @@ struct PostScanPreviewSheet: View {
                                     .foregroundStyle(.secondary)
                             }
                         }
+
+                        // 1-tap category picker (remembers & trains on change)
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                ForEach(store.activeCategories, id: \.self) { cat in
+                                    let isSelected = currentRecord.category.caseInsensitiveCompare(cat) == .orderedSame
+                                    Button {
+                                        var updated = currentRecord
+                                        updated.category = cat
+                                        store.recordUserAdjustment(original: currentRecord, updated: updated)
+                                        adjustmentSaved = true
+                                    } label: {
+                                        Label(cat, systemImage: ReceiptCategories.iconName(for: cat))
+                                            .font(.caption2.weight(.medium))
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 5)
+                                            .background(isSelected ? Color.primary : Color.primary.opacity(0.06), in: Capsule())
+                                            .foregroundStyle(isSelected ? Color.fiBackground : Color.primary)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                                Button {
+                                    showAddCategory = true
+                                } label: {
+                                    Label("Add", systemImage: "plus")
+                                        .font(.caption2.weight(.medium))
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 5)
+                                        .background(Color.primary.opacity(0.05), in: Capsule())
+                                        .foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
                     }
                     .padding(14)
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+
+                    // Uncertainty quick-adjustment card (shown only when needed, never forces a prompt)
+                    if currentRecord.needsReview || currentRecord.isHandwritten {
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack {
+                                Label(
+                                    adjustmentSaved ? "Thanks — saved to improve future scans" : "Quick check (optional)",
+                                    systemImage: adjustmentSaved ? "sparkles" : "exclamationmark.triangle"
+                                )
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(adjustmentSaved ? .green : .orange)
+                                Spacer()
+                            }
+
+                            HStack(spacing: 8) {
+                                TextField("Merchant", text: $merchantDraft)
+                                    .textFieldStyle(.roundedBorder)
+                                    .font(.caption)
+                                TextField("Total", text: $totalDraft)
+                                    .textFieldStyle(.roundedBorder)
+                                    .font(.caption.monospacedDigit())
+                                    .frame(maxWidth: 110)
+                                    #if os(iOS)
+                                    .keyboardType(.decimalPad)
+                                    #endif
+                            }
+
+                            Button {
+                                var updated = currentRecord
+                                let m = merchantDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                                if !m.isEmpty { updated.merchant = m }
+                                if let t = Double(totalDraft.trimmingCharacters(in: .whitespaces)) {
+                                    updated.total = t
+                                }
+                                updated.scope = selectedScope
+                                store.recordUserAdjustment(original: currentRecord, updated: updated)
+                                adjustmentSaved = true
+                            } label: {
+                                Label("Save & Remember", systemImage: "checkmark")
+                                    .font(.caption.weight(.semibold))
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.bordered)
+                        }
+                        .padding(12)
+                        .background(
+                            (adjustmentSaved ? Color.green : Color.orange).opacity(0.08),
+                            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        )
+                    }
 
                     // Sliding toggle: Preview <-> Batch
                     VStack(alignment: .leading, spacing: 6) {
@@ -223,6 +320,22 @@ struct PostScanPreviewSheet: View {
             .onAppear {
                 selectedScope = currentRecord.scope
                 filterMode = currentRecord.asset?.filter ?? store.compressionConfig.filter
+                merchantDraft = currentRecord.merchant
+                totalDraft = currentRecord.total.map { String(format: "%.2f", $0) } ?? ""
+            }
+            .alert("New Category", isPresented: $showAddCategory) {
+                TextField("Category name", text: $newCategoryText)
+                Button("Cancel", role: .cancel) { newCategoryText = "" }
+                Button("Add") {
+                    let trimmed = newCategoryText.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmed.isEmpty {
+                        store.addCustomCategory(trimmed)
+                        var updated = currentRecord
+                        updated.category = trimmed
+                        store.recordUserAdjustment(original: currentRecord, updated: updated)
+                    }
+                    newCategoryText = ""
+                }
             }
             #if os(iOS)
             .fullScreenCover(isPresented: $showZoom) {

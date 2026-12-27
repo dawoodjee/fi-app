@@ -429,6 +429,287 @@ public enum ReceiptAnalytics {
     }
 }
 
+/// Budget progress snapshot for a single category within a currency.
+public struct CategoryBudgetStatus: Sendable, Equatable, Codable, Identifiable {
+    public let category: String
+    public let limit: Double
+    public let spent: Double
+    public var id: String { category }
+    public var remaining: Double { limit - spent }
+    public var usageRatio: Double { limit > 0 ? spent / limit : 0 }
+    public var isOverBudget: Bool { limit > 0 && spent > limit }
+
+    public init(category: String, limit: Double, spent: Double) {
+        self.category = category
+        self.limit = limit
+        self.spent = spent
+    }
+}
+
+/// Overall monthly budget evaluation for a single currency.
+public struct BudgetStatus: Sendable, Equatable, Codable {
+    public let currency: String
+    public let monthlyLimit: Double
+    public let spent: Double
+    public let categoryStatuses: [CategoryBudgetStatus]
+    public var remaining: Double { monthlyLimit - spent }
+    public var usageRatio: Double { monthlyLimit > 0 ? spent / monthlyLimit : 0 }
+    public var isOverBudget: Bool { monthlyLimit > 0 && spent > monthlyLimit }
+
+    public init(currency: String, monthlyLimit: Double, spent: Double, categoryStatuses: [CategoryBudgetStatus]) {
+        self.currency = currency
+        self.monthlyLimit = monthlyLimit
+        self.spent = spent
+        self.categoryStatuses = categoryStatuses
+    }
+}
+
+/// Single observed unit price for an item on a receipt or invoice.
+public struct PriceObservation: Sendable, Equatable, Codable, Identifiable {
+    public var id: String { "\(receiptID.uuidString)-\(unitPrice)-\(date.timeIntervalSince1970)" }
+    public let merchant: String
+    public let unitPrice: Double
+    public let quantity: Double
+    public let currency: String
+    public let date: Date
+    public let receiptID: UUID
+
+    public init(merchant: String, unitPrice: Double, quantity: Double, currency: String, date: Date, receiptID: UUID) {
+        self.merchant = merchant
+        self.unitPrice = unitPrice
+        self.quantity = quantity
+        self.currency = currency
+        self.date = date
+        self.receiptID = receiptID
+    }
+}
+
+/// Aggregated unit-price comparison history for a normalized item within a single currency.
+public struct ItemPriceSummary: Sendable, Equatable, Codable, Identifiable {
+    public var id: String { "\(currency)|\(normalizedName)" }
+    public let normalizedName: String
+    public let displayName: String
+    public let currency: String
+    public let lowestUnitPrice: Double
+    public let lowestMerchant: String
+    public let highestUnitPrice: Double
+    public let latestUnitPrice: Double
+    public let latestMerchant: String
+    public let averageUnitPrice: Double
+    public let observations: [PriceObservation]
+
+    public var hasSavingsOpportunity: Bool {
+        observations.count >= 2 && latestUnitPrice > lowestUnitPrice + 0.01
+    }
+
+    public init(
+        normalizedName: String,
+        displayName: String,
+        currency: String,
+        lowestUnitPrice: Double,
+        lowestMerchant: String,
+        highestUnitPrice: Double,
+        latestUnitPrice: Double,
+        latestMerchant: String,
+        averageUnitPrice: Double,
+        observations: [PriceObservation]
+    ) {
+        self.normalizedName = normalizedName
+        self.displayName = displayName
+        self.currency = currency
+        self.lowestUnitPrice = lowestUnitPrice
+        self.lowestMerchant = lowestMerchant
+        self.highestUnitPrice = highestUnitPrice
+        self.latestUnitPrice = latestUnitPrice
+        self.latestMerchant = latestMerchant
+        self.averageUnitPrice = averageUnitPrice
+        self.observations = observations
+    }
+}
+
+/// Result of comparing an item photographed on a shelf tag, quote, or receipt against past purchases.
+public struct PhotoPriceMatch: Sendable, Equatable, Identifiable {
+    public var id: String { "\(scannedItem)-\(scannedPrice)" }
+    public let scannedItem: String
+    public let scannedPrice: Double
+    public let currency: String
+    public let historical: ItemPriceSummary?
+    public let deltaPercent: Double?
+
+    public init(scannedItem: String, scannedPrice: Double, currency: String, historical: ItemPriceSummary?, deltaPercent: Double?) {
+        self.scannedItem = scannedItem
+        self.scannedPrice = scannedPrice
+        self.currency = currency
+        self.historical = historical
+        self.deltaPercent = deltaPercent
+    }
+}
+
+extension ReceiptAnalytics {
+    /// Evaluates monthly overall & per-category budgets against a single-currency spend summary.
+    public static func evaluateBudget(
+        summary: CurrencySpendSummary,
+        budget: CurrencyBudget?
+    ) -> BudgetStatus? {
+        guard let budget else { return nil }
+        let hasOverall = budget.monthlyLimit > 0
+        let activeCats = budget.categoryLimits.filter { $0.value > 0 }
+        guard hasOverall || !activeCats.isEmpty else { return nil }
+
+        let spentByCategory = Dictionary(uniqueKeysWithValues: summary.categoryTotals.map { ($0.category.lowercased(), $0.amount) })
+        let catStatuses = activeCats
+            .map { cat, limit in
+                CategoryBudgetStatus(
+                    category: cat,
+                    limit: limit,
+                    spent: spentByCategory[cat.lowercased()] ?? 0
+                )
+            }
+            .sorted { $0.usageRatio > $1.usageRatio }
+
+        return BudgetStatus(
+            currency: summary.currency,
+            monthlyLimit: budget.monthlyLimit,
+            spent: summary.totalSpend,
+            categoryStatuses: catStatuses
+        )
+    }
+
+    public static func normalizeItemName(_ raw: String) -> String {
+        raw.lowercased()
+            .components(separatedBy: CharacterSet.alphanumerics.inverted)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+    }
+
+    /// Builds a unit-price catalog from line items across receipts, strictly grouped per currency.
+    public static func buildPriceCatalog(
+        from receipts: [ReceiptRecord],
+        currency: String? = nil,
+        query: String = ""
+    ) -> [ItemPriceSummary] {
+        let targetCur = currency.flatMap { raw -> String? in
+            let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            return (cleaned.isEmpty || cleaned == "ALL") ? nil : cleaned
+        }
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
+        struct Bucket {
+            var displayName: String
+            var normalizedName: String
+            var currency: String
+            var observations: [PriceObservation]
+        }
+
+        var buckets: [String: Bucket] = [:]
+
+        for receipt in receipts {
+            let cur = normalizedCurrency(receipt.currency)
+            if let targetCur, cur != targetCur { continue }
+            let merchant = receipt.displayTitle
+
+            for item in receipt.lineItems {
+                let desc = item.description.trimmingCharacters(in: .whitespacesAndNewlines)
+                let norm = normalizeItemName(desc)
+                guard !norm.isEmpty else { continue }
+                if !needle.isEmpty && !norm.contains(needle) && !merchant.lowercased().contains(needle) {
+                    continue
+                }
+                let qty = item.quantity > 0 ? item.quantity : 1.0
+                let unitPrice = item.unitPrice > 0 ? item.unitPrice : (item.amount / qty)
+                guard unitPrice > 0 else { continue }
+
+                let key = "\(cur)|\(norm)"
+                let obs = PriceObservation(
+                    merchant: merchant,
+                    unitPrice: (unitPrice * 100).rounded() / 100,
+                    quantity: qty,
+                    currency: cur,
+                    date: receipt.transactionDate,
+                    receiptID: receipt.id
+                )
+                if var existing = buckets[key] {
+                    existing.observations.append(obs)
+                    buckets[key] = existing
+                } else {
+                    buckets[key] = Bucket(displayName: desc, normalizedName: norm, currency: cur, observations: [obs])
+                }
+            }
+        }
+
+        return buckets.values.compactMap { bucket -> ItemPriceSummary? in
+            guard !bucket.observations.isEmpty else { return nil }
+            let sortedByDate = bucket.observations.sorted { $0.date > $1.date }
+            guard let lowest = bucket.observations.min(by: { $0.unitPrice < $1.unitPrice }),
+                  let highest = bucket.observations.max(by: { $0.unitPrice < $1.unitPrice }),
+                  let latest = sortedByDate.first else {
+                return nil
+            }
+            let avg = bucket.observations.map(\.unitPrice).reduce(0, +) / Double(bucket.observations.count)
+            return ItemPriceSummary(
+                normalizedName: bucket.normalizedName,
+                displayName: bucket.displayName,
+                currency: bucket.currency,
+                lowestUnitPrice: lowest.unitPrice,
+                lowestMerchant: lowest.merchant,
+                highestUnitPrice: highest.unitPrice,
+                latestUnitPrice: latest.unitPrice,
+                latestMerchant: latest.merchant,
+                averageUnitPrice: (avg * 100).rounded() / 100,
+                observations: sortedByDate
+            )
+        }.sorted { lhs, rhs in
+            if lhs.observations.count != rhs.observations.count {
+                return lhs.observations.count > rhs.observations.count
+            }
+            return lhs.displayName < rhs.displayName
+        }
+    }
+
+    /// Finds historical unit-price matches for items read from a shelf-tag / quote / receipt photo.
+    public static func compareScannedPhoto(
+        parsed: QuickParsedReceipt,
+        catalog: [ItemPriceSummary],
+        currency: String
+    ) -> [PhotoPriceMatch] {
+        let cur = normalizedCurrency(parsed.currency ?? currency)
+        let scopedCatalog = catalog.filter { $0.currency == cur }
+        let candidates: [(name: String, price: Double)] = !parsed.detectedItems.isEmpty
+            ? parsed.detectedItems.map { ($0.description, $0.unitPrice > 0 ? $0.unitPrice : $0.amount) }
+            : (parsed.total.map { [(parsed.merchant.isEmpty ? "Scanned item" : parsed.merchant, $0)] } ?? [])
+
+        return candidates.map { item in
+            let norm = normalizeItemName(item.name)
+            let tokens = Set(norm.split(separator: " ").map(String.init).filter { $0.count >= 3 })
+            let bestMatch = scopedCatalog
+                .map { entry -> (entry: ItemPriceSummary, score: Double) in
+                    if entry.normalizedName == norm { return (entry, 1.0) }
+                    if entry.normalizedName.contains(norm) || norm.contains(entry.normalizedName) { return (entry, 0.85) }
+                    let entryTokens = Set(entry.normalizedName.split(separator: " ").map(String.init).filter { $0.count >= 3 })
+                    guard !tokens.isEmpty && !entryTokens.isEmpty else { return (entry, 0.0) }
+                    let overlap = Double(tokens.intersection(entryTokens).count)
+                    return (entry, overlap / Double(max(tokens.count, entryTokens.count)))
+                }
+                .filter { $0.score >= 0.45 }
+                .max(by: { $0.score < $1.score })?
+                .entry
+
+            let delta: Double? = bestMatch.flatMap { match in
+                guard match.lowestUnitPrice > 0 else { return nil }
+                return (((item.price - match.lowestUnitPrice) / match.lowestUnitPrice) * 100.0).rounded()
+            }
+
+            return PhotoPriceMatch(
+                scannedItem: item.name,
+                scannedPrice: item.price,
+                currency: cur,
+                historical: bestMatch,
+                deltaPercent: delta
+            )
+        }
+    }
+}
+
 /// Serializable JSON report export bundle combining summary metrics with backing receipts.
 public struct ExportedReceiptReportBundle: Codable, Sendable {
     public let generatedAt: Date

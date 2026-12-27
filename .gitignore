@@ -6,6 +6,9 @@ __pycache__/
 build/
 .gradle/
 .kotlin/
+Web/build/
+Web/.gradle/
+Web/kotlin-js-store/
 DerivedData/
 xcuserdata/
 *.apk

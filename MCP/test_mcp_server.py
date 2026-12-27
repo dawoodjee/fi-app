@@ -45,7 +45,46 @@ class _MockFrappeHandler(BaseHTTPRequestHandler):
         if self.path.startswith("/api/method/fi.api.me"):
             self._send(
                 200,
-                {"message": {"user": "adam@bantoo.app", "full_name": "Adam", "receipt_count": len(self.store)}},
+                {
+                    "message": {
+                        "user": "adam@bantoo.app",
+                        "full_name": "Adam",
+                        "receipt_count": len(self.store),
+                        "categories": ["Meals & Supplies", "Software & Tools", "Uncategorized"],
+                        "vendor_rules": [
+                            {
+                                "pattern": "blue bottle",
+                                "merchant": "Blue Bottle Roasters",
+                                "category": "Meals & Supplies",
+                                "scope": "business",
+                                "currency": "USD",
+                                "count": 2,
+                            }
+                        ],
+                        "budgets": {"USD": {"monthlyLimit": 100.0, "categoryLimits": {"Meals & Supplies": 50.0}}},
+                    }
+                },
+            )
+            return
+        if self.path.startswith("/api/method/fi.api.price_comparison"):
+            self._send(
+                200,
+                {
+                    "message": [
+                        {
+                            "normalizedName": "pour over x2",
+                            "displayName": "Pour Over x2",
+                            "currency": "USD",
+                            "lowestUnitPrice": 8.55,
+                            "lowestMerchant": "Blue Bottle Roasters",
+                            "highestUnitPrice": 8.55,
+                            "latestUnitPrice": 8.55,
+                            "latestMerchant": "Blue Bottle Roasters",
+                            "averageUnitPrice": 8.55,
+                            "observationCount": 1,
+                        }
+                    ]
+                },
             )
             return
         if self.path.startswith("/api/method/fi.api.list_receipts"):
@@ -125,6 +164,7 @@ class FiMCPServerTests(unittest.TestCase):
                 "paymentMethod": "",
                 "notes": "Sprint coffee",
                 "ocrText": "BLUE BOTTLE ROASTERS\nTOTAL $18.40",
+                "isHandwritten": True,
                 "lineItems": [],
                 "asset": {"filename": "r1.jpg", "mimeType": "image/jpeg", "compressedBytes": 184000},
                 "frappeSync": {"remoteDocType": "Fi Receipt", "remoteName": "FI-RCPT-2026-00001"},
@@ -223,19 +263,26 @@ class FiMCPServerTests(unittest.TestCase):
                     "method": "tools/call",
                     "params": {"name": "fi_export_csv", "arguments": {}},
                 },
+                {
+                    "jsonrpc": "2.0",
+                    "id": 10,
+                    "method": "tools/call",
+                    "params": {"name": "fi_price_comparison", "arguments": {"currency": "USD"}},
+                },
             ]
         )
 
         Path(tmp_path).unlink(missing_ok=True)
-        # 9 requests with ids (notification has no response)
-        self.assertEqual(len(responses), 9)
+        # 10 requests with ids (notification has no response)
+        self.assertEqual(len(responses), 10)
 
         # 1. initialize
         self.assertEqual(responses[0]["result"]["serverInfo"]["name"], "fi-receipts")
 
-        # 2. tools/list has all 7 tools
+        # 2. tools/list has all 8 tools
         tool_names = [t["name"] for t in responses[1]["result"]["tools"]]
-        self.assertEqual(len(tool_names), 7)
+        self.assertEqual(len(tool_names), 8)
+        self.assertIn("fi_price_comparison", tool_names)
 
         # 3. fi_status authenticated via username/password login exchange
         status_obj = json.loads(responses[2]["result"]["content"][0]["text"])
@@ -245,10 +292,12 @@ class FiMCPServerTests(unittest.TestCase):
         listed = json.loads(responses[3]["result"]["content"][0]["text"])
         self.assertEqual(listed["count"], 1)
 
-        # 5. fi_get_receipt_for_extraction returned multimodal image block & on_device_ocr_transcript!
+        # 5. fi_get_receipt_for_extraction returned multimodal image block, transcript, rules & handwritten notice!
         get_blocks = responses[4]["result"]["content"]
         guide_obj = json.loads(get_blocks[0]["text"])
         self.assertIn("BLUE BOTTLE ROASTERS", guide_obj["on_device_ocr_transcript"])
+        self.assertIn("learned_user_preferences", guide_obj)
+        self.assertIn("handwritten_notice", guide_obj)
         self.assertEqual(get_blocks[1]["type"], "image")
         self.assertEqual(get_blocks[1]["data"], TINY_JPEG_B64)
 
@@ -261,13 +310,20 @@ class FiMCPServerTests(unittest.TestCase):
         up_blocks = responses[6]["result"]["content"]
         self.assertEqual(up_blocks[1]["type"], "image")
 
-        # 8. fi_spending_report reflects $18.40
+        # 8. fi_spending_report reflects $18.40 and budget progress
         report = json.loads(responses[7]["result"]["content"][0]["text"])
         self.assertEqual(report["totals_by_currency"]["USD"], 18.40)
+        self.assertIn("budgets", report)
+        self.assertEqual(report["budgets"]["USD"]["monthlyLimit"], 100.0)
 
         # 9. fi_export_csv includes Blue Bottle Roasters
         csv_out = responses[8]["result"]["content"][0]["text"]
         self.assertIn("Blue Bottle Roasters", csv_out)
+
+        # 10. fi_price_comparison returns vendor price entry
+        prices = json.loads(responses[9]["result"]["content"][0]["text"])
+        self.assertEqual(prices["count"], 1)
+        self.assertEqual(prices["items"][0]["lowestMerchant"], "Blue Bottle Roasters")
 
     def test_multicurrency_report_and_filters(self) -> None:
         _MockFrappeHandler.store["FI-RCPT-2026-00099"] = {

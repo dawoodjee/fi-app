@@ -12,6 +12,7 @@ public struct FrappeSession: Codable, Hashable, Sendable, Identifiable {
     public var apiKey: String
     public var apiSecret: String
     public var companyName: String
+    public var workspaceStage: WorkspaceStage
     public var suggestedCompanies: [String]
     public var setupCompleted: Bool
     public var roles: [String]
@@ -24,6 +25,9 @@ public struct FrappeSession: Codable, Hashable, Sendable, Identifiable {
     public var aiProvider: String
     public var aiModel: String
     public var hasServerAIKey: Bool
+    public var categories: [String]
+    public var budgets: [String: CurrencyBudget]
+    public var vendorRules: [VendorRule]
 
     public var id: String { accountID }
 
@@ -50,6 +54,7 @@ public struct FrappeSession: Codable, Hashable, Sendable, Identifiable {
         apiKey: String,
         apiSecret: String,
         companyName: String = "",
+        workspaceStage: WorkspaceStage = .pilot,
         suggestedCompanies: [String] = [],
         setupCompleted: Bool = false,
         roles: [String] = [],
@@ -61,7 +66,10 @@ public struct FrappeSession: Codable, Hashable, Sendable, Identifiable {
         aiMode: String = "shared_mcp",
         aiProvider: String = "gemini",
         aiModel: String = "gemini-2.5-flash",
-        hasServerAIKey: Bool = false
+        hasServerAIKey: Bool = false,
+        categories: [String] = ReceiptCategories.all,
+        budgets: [String: CurrencyBudget] = [:],
+        vendorRules: [VendorRule] = []
     ) {
         self.siteURL = FrappeClient.normalizeSiteURL(siteURL)
         self.user = user
@@ -69,6 +77,7 @@ public struct FrappeSession: Codable, Hashable, Sendable, Identifiable {
         self.apiKey = apiKey
         self.apiSecret = apiSecret
         self.companyName = companyName
+        self.workspaceStage = workspaceStage
         self.suggestedCompanies = suggestedCompanies
         self.setupCompleted = setupCompleted
         self.roles = roles
@@ -81,6 +90,9 @@ public struct FrappeSession: Codable, Hashable, Sendable, Identifiable {
         self.aiProvider = aiProvider
         self.aiModel = aiModel
         self.hasServerAIKey = hasServerAIKey
+        self.categories = categories.isEmpty ? ReceiptCategories.all : categories
+        self.budgets = budgets
+        self.vendorRules = vendorRules
     }
 
     public init(from decoder: Decoder) throws {
@@ -92,6 +104,7 @@ public struct FrappeSession: Codable, Hashable, Sendable, Identifiable {
         self.apiKey = try c.decode(String.self, forKey: .apiKey)
         self.apiSecret = try c.decode(String.self, forKey: .apiSecret)
         self.companyName = try c.decodeIfPresent(String.self, forKey: .companyName) ?? ""
+        self.workspaceStage = try c.decodeIfPresent(WorkspaceStage.self, forKey: .workspaceStage) ?? .pilot
         self.suggestedCompanies = try c.decodeIfPresent([String].self, forKey: .suggestedCompanies) ?? []
         self.setupCompleted = try c.decodeIfPresent(Bool.self, forKey: .setupCompleted) ?? false
         self.roles = try c.decodeIfPresent([String].self, forKey: .roles) ?? []
@@ -106,6 +119,10 @@ public struct FrappeSession: Codable, Hashable, Sendable, Identifiable {
         self.aiProvider = try c.decodeIfPresent(String.self, forKey: .aiProvider) ?? "gemini"
         self.aiModel = try c.decodeIfPresent(String.self, forKey: .aiModel) ?? "gemini-2.5-flash"
         self.hasServerAIKey = try c.decodeIfPresent(Bool.self, forKey: .hasServerAIKey) ?? false
+        let decodedCats = try c.decodeIfPresent([String].self, forKey: .categories) ?? []
+        self.categories = decodedCats.isEmpty ? ReceiptCategories.all : decodedCats
+        self.budgets = try c.decodeIfPresent([String: CurrencyBudget].self, forKey: .budgets) ?? [:]
+        self.vendorRules = try c.decodeIfPresent([VendorRule].self, forKey: .vendorRules) ?? []
     }
 
     public var authorizationHeader: String {
@@ -324,13 +341,16 @@ public struct FrappeClient: ReceiptSyncClient, Sendable {
 
     public func updateSiteConfig(
         companyName: String,
+        workspaceStage: WorkspaceStage? = nil,
         defaultCurrency: String,
         defaultScope: ExpenseScope,
         teamVisibility: String,
         aiMode: String,
         aiProvider: String = "gemini",
         aiModel: String = "gemini-2.5-flash",
-        aiAPIKey: String? = nil
+        aiAPIKey: String? = nil,
+        categories: [String]? = nil,
+        budgets: [String: CurrencyBudget]? = nil
     ) async throws -> FrappeSession {
         var body: [String: String] = [
             "company_name": companyName.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -341,8 +361,17 @@ public struct FrappeClient: ReceiptSyncClient, Sendable {
             "ai_provider": aiProvider,
             "ai_model": aiModel
         ]
+        if let workspaceStage {
+            body["workspace_stage"] = workspaceStage.rawValue
+        }
         if let aiAPIKey, !aiAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             body["ai_api_key"] = aiAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if let categories, let data = try? JSONEncoder().encode(categories), let str = String(data: data, encoding: .utf8) {
+            body["categories_json"] = str
+        }
+        if let budgets, let data = try? JSONEncoder().encode(budgets), let str = String(data: data, encoding: .utf8) {
+            body["budgets_json"] = str
         }
         let data = try await Self.performJSONRequest(
             urlString: "\(session.siteURL)/api/method/fi.api.update_site_config",
@@ -356,6 +385,55 @@ public struct FrappeClient: ReceiptSyncClient, Sendable {
             fallbackAPIKey: session.apiKey,
             fallbackAPISecret: session.apiSecret
         )
+    }
+
+    public func saveBudgetsAndCategories(
+        categories: [String]? = nil,
+        budgets: [String: CurrencyBudget]? = nil
+    ) async throws -> FrappeSession {
+        var body: [String: String] = [:]
+        if let categories, let data = try? JSONEncoder().encode(categories), let str = String(data: data, encoding: .utf8) {
+            body["categories_json"] = str
+        }
+        if let budgets, let data = try? JSONEncoder().encode(budgets), let str = String(data: data, encoding: .utf8) {
+            body["budgets_json"] = str
+        }
+        let data = try await Self.performJSONRequest(
+            urlString: "\(session.siteURL)/api/method/fi.api.save_budgets_and_categories",
+            method: "POST",
+            authHeader: session.authorizationHeader,
+            jsonObject: body
+        )
+        let envelope = try Self.makeDecoder().decode(Envelope<ProfilePayload>.self, from: data)
+        return envelope.message.toSession(
+            fallbackSite: session.siteURL,
+            fallbackAPIKey: session.apiKey,
+            fallbackAPISecret: session.apiSecret
+        )
+    }
+
+    public func recordCorrection(
+        rawMerchant: String,
+        corrected: ReceiptRecord
+    ) async throws -> [VendorRule] {
+        let body: [String: String] = [
+            "raw_merchant": rawMerchant,
+            "corrected_merchant": corrected.merchant,
+            "category": corrected.category,
+            "scope": corrected.scope.rawValue,
+            "currency": corrected.currency,
+            "ocr_snippet": String((corrected.ocrText ?? "").prefix(240)),
+            "receipt_id": corrected.id.uuidString
+        ]
+        let data = try await Self.performJSONRequest(
+            urlString: "\(session.siteURL)/api/method/fi.api.record_correction",
+            method: "POST",
+            authHeader: session.authorizationHeader,
+            jsonObject: body
+        )
+        struct Resp: Decodable { let vendor_rules: [VendorRule]? }
+        let envelope = try Self.makeDecoder().decode(Envelope<Resp>.self, from: data)
+        return envelope.message.vendor_rules ?? []
     }
 
     public func createTeamInvite(
@@ -524,6 +602,7 @@ public struct FrappeClient: ReceiptSyncClient, Sendable {
         let is_system_manager: Bool?
         let is_admin: Bool?
         let company_name: String?
+        let workspace_stage: String?
         let suggested_companies: [String]?
         let setup_completed: Bool?
         let default_currency: String?
@@ -533,12 +612,16 @@ public struct FrappeClient: ReceiptSyncClient, Sendable {
         let ai_provider: String?
         let ai_model: String?
         let has_server_ai_key: Bool?
+        let categories: [String]?
+        let budgets: [String: CurrencyBudget]?
+        let vendor_rules: [VendorRule]?
 
         func toSession(fallbackSite: String, fallbackAPIKey: String, fallbackAPISecret: String) -> FrappeSession {
             let resolvedRoles = roles ?? []
             let sysMgr = is_system_manager ?? resolvedRoles.contains("System Manager")
             let adm = is_admin ?? (sysMgr || resolvedRoles.contains("Accounts Manager"))
             let scopeVal: ExpenseScope = (default_scope?.lowercased() == "personal") ? .personal : .business
+            let stageVal: WorkspaceStage = (workspace_stage?.lowercased() == "live") ? .live : .pilot
             return FrappeSession(
                 siteURL: site ?? fallbackSite,
                 user: user,
@@ -546,6 +629,7 @@ public struct FrappeClient: ReceiptSyncClient, Sendable {
                 apiKey: api_key ?? fallbackAPIKey,
                 apiSecret: api_secret ?? fallbackAPISecret,
                 companyName: company_name ?? "",
+                workspaceStage: stageVal,
                 suggestedCompanies: suggested_companies ?? [],
                 setupCompleted: setup_completed ?? false,
                 roles: resolvedRoles,
@@ -557,7 +641,10 @@ public struct FrappeClient: ReceiptSyncClient, Sendable {
                 aiMode: ai_mode ?? "shared_mcp",
                 aiProvider: ai_provider ?? "gemini",
                 aiModel: ai_model ?? "gemini-2.5-flash",
-                hasServerAIKey: has_server_ai_key ?? false
+                hasServerAIKey: has_server_ai_key ?? false,
+                categories: (categories?.isEmpty == false) ? categories! : ReceiptCategories.all,
+                budgets: budgets ?? [:],
+                vendorRules: vendor_rules ?? []
             )
         }
     }

@@ -30,7 +30,7 @@ public struct RecognizedTextBox: Sendable, Codable, Equatable {
 }
 
 /// Result of fast, offline heuristic parsing over raw on-device OCR text.
-/// Shared across iOS, iPadOS, macOS (Vision OCR) and Android (ML Kit OCR) via pure Swift.
+/// Shared across iOS, iPadOS, macOS (Vision OCR) and mirrored in pure Kotlin on Android.
 public struct QuickParsedReceipt: Sendable, Equatable {
     public var merchant: String
     public var total: Double?
@@ -39,10 +39,15 @@ public struct QuickParsedReceipt: Sendable, Equatable {
     public var currency: String?
     public var transactionDate: Date?
     public var category: String?
+    public var scope: ExpenseScope?
     public var documentType: DocumentType?
     public var cleanedTranscript: String
     public var mathVerified: Bool
     public var qualityScore: Double
+    public var isHandwritten: Bool
+    public var uncertainFields: [String]
+    public var matchedVendorRule: VendorRule?
+    public var detectedItems: [LineItem]
 
     public init(
         merchant: String = "",
@@ -52,10 +57,15 @@ public struct QuickParsedReceipt: Sendable, Equatable {
         currency: String? = nil,
         transactionDate: Date? = nil,
         category: String? = nil,
+        scope: ExpenseScope? = nil,
         documentType: DocumentType? = nil,
         cleanedTranscript: String = "",
         mathVerified: Bool = false,
-        qualityScore: Double = 0.0
+        qualityScore: Double = 0.0,
+        isHandwritten: Bool = false,
+        uncertainFields: [String] = [],
+        matchedVendorRule: VendorRule? = nil,
+        detectedItems: [LineItem] = []
     ) {
         self.merchant = merchant
         self.total = total
@@ -64,10 +74,15 @@ public struct QuickParsedReceipt: Sendable, Equatable {
         self.currency = currency
         self.transactionDate = transactionDate
         self.category = category
+        self.scope = scope
         self.documentType = documentType
         self.cleanedTranscript = cleanedTranscript
         self.mathVerified = mathVerified
         self.qualityScore = qualityScore
+        self.isHandwritten = isHandwritten
+        self.uncertainFields = uncertainFields
+        self.matchedVendorRule = matchedVendorRule
+        self.detectedItems = detectedItems
     }
 
     public var hasKeyFields: Bool {
@@ -140,16 +155,37 @@ public enum ReceiptQuickParser {
 
     public static func parse(
         boxes: [RecognizedTextBox],
-        fallbackCurrency: String = "ZMW"
+        fallbackCurrency: String = "ZMW",
+        vendorRules: [VendorRule] = [],
+        customCategories: [String] = ReceiptCategories.all,
+        forceHandwrittenHint: Bool = false
     ) -> QuickParsedReceipt {
         let (transcript, avgConfidence) = reconstructLines(from: boxes)
-        return parse(ocrText: transcript, ocrConfidence: avgConfidence, fallbackCurrency: fallbackCurrency)
+        let heightVariance: Bool = {
+            guard boxes.count >= 3 else { return false }
+            let heights = boxes.map(\.height)
+            let mean = heights.reduce(0, +) / Double(heights.count)
+            guard mean > 0 else { return false }
+            let maxRatio = heights.map { abs($0 - mean) / mean }.max() ?? 0
+            return maxRatio > 1.35 && avgConfidence < 0.72
+        }()
+        return parse(
+            ocrText: transcript,
+            ocrConfidence: avgConfidence,
+            fallbackCurrency: fallbackCurrency,
+            vendorRules: vendorRules,
+            customCategories: customCategories,
+            forceHandwrittenHint: forceHandwrittenHint || heightVariance
+        )
     }
 
     public static func parse(
         ocrText: String,
         ocrConfidence: Double = 0.80,
-        fallbackCurrency: String = "USD"
+        fallbackCurrency: String = "USD",
+        vendorRules: [VendorRule] = [],
+        customCategories: [String] = ReceiptCategories.all,
+        forceHandwrittenHint: Bool = false
     ) -> QuickParsedReceipt {
         let lines = ocrText
             .components(separatedBy: .newlines)
@@ -157,23 +193,57 @@ public enum ReceiptQuickParser {
             .filter { !$0.isEmpty }
 
         guard !lines.isEmpty else {
-            return QuickParsedReceipt(cleanedTranscript: "", mathVerified: false, qualityScore: 0.0)
+            return QuickParsedReceipt(
+                cleanedTranscript: "",
+                mathVerified: false,
+                qualityScore: 0.0,
+                isHandwritten: forceHandwrittenHint,
+                uncertainFields: forceHandwrittenHint ? ["handwritten", "merchant", "total"] : ["merchant", "total"]
+            )
         }
 
         let transcript = lines.joined(separator: "\n")
         let lowerFull = transcript.lowercased()
 
         let docType = detectDocumentType(lowerText: lowerFull)
-        let merchant = detectMerchant(in: lines)
-        let currency = detectCurrency(in: transcript) ?? fallbackCurrency
+        var merchant = detectMerchant(in: lines)
+        var currency = detectCurrency(in: transcript) ?? fallbackCurrency
         let (subtotal, tax, total) = detectAmounts(in: lines)
         let parsedDate = detectDate(in: lines)
-        let category = detectCategory(merchant: merchant, fullLowerText: lowerFull)
+        var category = detectCategory(merchant: merchant, fullLowerText: lowerFull)
+        var matchedRule: VendorRule? = nil
+        var matchedScope: ExpenseScope? = nil
+
+        // Apply learned user correction rules first so the app gets smarter over time.
+        let matchHaystack = "\(merchant.lowercased())\n\(lowerFull)"
+        if let rule = vendorRules
+            .filter({ !$0.pattern.isEmpty && matchHaystack.contains($0.pattern) })
+            .sorted(by: { $0.pattern.count > $1.pattern.count })
+            .first {
+            matchedRule = rule
+            if !rule.merchant.isEmpty { merchant = rule.merchant }
+            if !rule.category.isEmpty && rule.category != "Uncategorized" {
+                category = rule.category
+            }
+            if !rule.currency.isEmpty {
+                currency = rule.currency
+            }
+            matchedScope = rule.scope
+        }
+
+        // Respect custom workspace categories if matched category was removed.
+        if let cat = category, !customCategories.isEmpty,
+           !customCategories.contains(where: { $0.caseInsensitiveCompare(cat) == .orderedSame }) {
+            category = nil
+        }
 
         let mathVerified: Bool = {
             guard let sub = subtotal, let vat = tax, let tot = total else { return false }
             return abs((sub + vat) - tot) <= 0.05
         }()
+
+        let isHandwritten = forceHandwrittenHint || (ocrConfidence > 0 && ocrConfidence < 0.66)
+        let detectedItems = detectLineItems(in: lines)
 
         let digitCount = transcript.unicodeScalars.filter { CharacterSet.decimalDigits.contains($0) }.count
         var score = 0.0
@@ -188,10 +258,19 @@ public enum ReceiptQuickParser {
         if mathVerified {
             score += 0.15
         } else if subtotal != nil && tax != nil && total != nil {
-            // Penalize slightly if all three amounts were read but don't sum cleanly.
             score -= 0.10
         }
+        if matchedRule != nil {
+            score += 0.08
+        }
         let clampedScore = min(1.0, max(0.0, score))
+
+        var uncertain: [String] = []
+        if isHandwritten { uncertain.append("handwritten") }
+        if merchant.isEmpty || (ocrConfidence < 0.68 && matchedRule == nil) { uncertain.append("merchant") }
+        if total == nil { uncertain.append("total") }
+        if subtotal != nil && tax != nil && total != nil && !mathVerified { uncertain.append("math_mismatch") }
+        if category == nil || category == "Uncategorized" { uncertain.append("category") }
 
         return QuickParsedReceipt(
             merchant: merchant,
@@ -201,15 +280,20 @@ public enum ReceiptQuickParser {
             currency: currency,
             transactionDate: parsedDate,
             category: category,
+            scope: matchedScope,
             documentType: docType,
             cleanedTranscript: transcript,
             mathVerified: mathVerified,
-            qualityScore: clampedScore
+            qualityScore: clampedScore,
+            isHandwritten: isHandwritten,
+            uncertainFields: uncertain,
+            matchedVendorRule: matchedRule,
+            detectedItems: detectedItems
         )
     }
 
     /// Applies parsed hints to a `ReceiptRecord` without overwriting existing user/AI values.
-    /// Keeps status as `.readyForAI` so Desktop MCP can still perform full line-item extraction.
+    /// Keeps status as `.readyForAI` so Desktop MCP / Server AI can still perform full extraction.
     public static func apply(_ parsed: QuickParsedReceipt, to record: inout ReceiptRecord) {
         if !parsed.cleanedTranscript.isEmpty {
             record.ocrText = parsed.cleanedTranscript
@@ -229,6 +313,9 @@ public enum ReceiptQuickParser {
         if let cur = parsed.currency, !cur.isEmpty {
             record.currency = cur
         }
+        if let matchedScope = parsed.scope {
+            record.scope = matchedScope
+        }
         if let date = parsed.transactionDate {
             record.transactionDate = date
         }
@@ -238,6 +325,87 @@ public enum ReceiptQuickParser {
         if let dt = parsed.documentType {
             record.documentType = dt
         }
+        record.isHandwritten = record.isHandwritten || parsed.isHandwritten
+        record.confidenceScore = parsed.qualityScore
+        record.uncertainFields = parsed.uncertainFields
+        if record.lineItems.isEmpty && !parsed.detectedItems.isEmpty {
+            record.lineItems = parsed.detectedItems
+        }
+    }
+
+    /// Updates local learned vendor rules from a user adjustment/correction so future scans auto-fill.
+    public static func learnRule(
+        original: ReceiptRecord?,
+        corrected: ReceiptRecord,
+        existingRules: [VendorRule]
+    ) -> [VendorRule] {
+        let cleanMerchant = corrected.merchant.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawPatternSource = original?.merchant.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let pattern = (rawPatternSource.isEmpty ? cleanMerchant : rawPatternSource).lowercased()
+        guard pattern.count >= 2 else { return existingRules }
+
+        var rules = existingRules
+        let formatter = ISO8601DateFormatter()
+        let nowISO = formatter.string(from: Date())
+
+        if let idx = rules.firstIndex(where: { $0.pattern == pattern }) {
+            rules[idx].count += 1
+            if !cleanMerchant.isEmpty { rules[idx].merchant = cleanMerchant }
+            if !corrected.category.isEmpty && corrected.category != "Uncategorized" {
+                rules[idx].category = corrected.category
+            }
+            rules[idx].scope = corrected.scope
+            rules[idx].currency = corrected.currency.uppercased()
+            rules[idx].updatedAt = nowISO
+        } else {
+            rules.insert(
+                VendorRule(
+                    pattern: pattern,
+                    merchant: cleanMerchant.isEmpty ? (original?.merchant ?? "") : cleanMerchant,
+                    category: corrected.category,
+                    scope: corrected.scope,
+                    currency: corrected.currency.uppercased(),
+                    count: 1,
+                    updatedAt: nowISO
+                ),
+                at: 0
+            )
+        }
+        return Array(rules.prefix(200))
+    }
+
+    /// Lightweight line-item & shelf-tag extractor used for instant preview and Photo Price Check.
+    public static func detectLineItems(in lines: [String]) -> [LineItem] {
+        let skipKeywords = ["subtotal", "sub-total", "sub total", "total", "grand total", "vat", "tax", "gst", "cash", "change", "tendered", "balance", "amount due", "card", "visa", "mastercard"]
+        var items: [LineItem] = []
+
+        for line in lines {
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            let lower = trimmed.lowercased()
+            if trimmed.count < 4 || skipKeywords.contains(where: { lower.contains($0) }) { continue }
+            guard let amount = lastMoneyValue(in: trimmed), amount > 0, amount < 500_000 else { continue }
+
+            // Strip trailing currency/amount token to get the item label.
+            guard let regex = try? NSRegularExpression(pattern: #"(?:ZMW|USD|ZAR|EUR|GBP|K|R|\$|€|£)?\s*(\d{1,3}(?:,\d{3})+|\d+)\.\d{2}\s*$"#, options: [.caseInsensitive]),
+                  let match = regex.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)),
+                  let range = Range(match.range, in: trimmed) else {
+                continue
+            }
+            var desc = String(trimmed[..<range.lowerBound]).trimmingCharacters(in: CharacterSet(charactersIn: " -:@•|"))
+            var qty = 1.0
+            if let qRegex = try? NSRegularExpression(pattern: #"^(\d+(?:\.\d+)?)\s*[xX×]\s+"#),
+               let qMatch = qRegex.firstMatch(in: desc, range: NSRange(desc.startIndex..., in: desc)),
+               let qNumRange = Range(qMatch.range(at: 1), in: desc),
+               let qFullRange = Range(qMatch.range, in: desc),
+               let parsedQty = Double(desc[qNumRange]), parsedQty > 0 {
+                qty = parsedQty
+                desc = String(desc[qFullRange.upperBound...]).trimmingCharacters(in: .whitespaces)
+            }
+            let letters = desc.unicodeScalars.filter { CharacterSet.letters.contains($0) }.count
+            guard letters >= 2 && desc.count <= 60 else { continue }
+            items.append(LineItem(description: desc, quantity: qty, unitPrice: amount / qty, amount: amount))
+        }
+        return Array(items.prefix(25))
     }
 
     // MARK: - Document Type

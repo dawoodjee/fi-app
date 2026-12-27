@@ -314,5 +314,78 @@ struct ReceiptCoreTests {
         #expect(decoded.accountID == "https://fi.bantoo.app|a@b.com")
         #expect(ReceiptStatus.readyForAI.displayName == "Processing")
         #expect(ReceiptStatus.extracted.displayName == "Verified")
+        #expect(decoded.workspaceStage == .pilot)
+        #expect(!decoded.categories.isEmpty)
+    }
+
+    @Test("Handwritten detection, uncertainty flags, and learned vendor rules")
+    func handwrittenAndVendorRuleLearning() {
+        let lowConf = ReceiptQuickParser.parse(
+            ocrText: "Joe Garage\nCash\nK85.00",
+            ocrConfidence: 0.48,
+            fallbackCurrency: "ZMW"
+        )
+        #expect(lowConf.isHandwritten == true)
+        #expect(lowConf.uncertainFields.contains("handwritten"))
+
+        let original = ReceiptRecord(merchant: "Joe Garage", currency: "ZMW", category: "Uncategorized")
+        var corrected = original
+        corrected.merchant = "Joe's Auto Service"
+        corrected.category = "Transport & Travel"
+        corrected.scope = .business
+        let rules = ReceiptQuickParser.learnRule(original: original, corrected: corrected, existingRules: [])
+        #expect(rules.count == 1)
+
+        let nextScan = ReceiptQuickParser.parse(
+            ocrText: "Joe Garage\nOil change K120.00\nTOTAL K120.00",
+            ocrConfidence: 0.85,
+            fallbackCurrency: "ZMW",
+            vendorRules: rules
+        )
+        #expect(nextScan.merchant == "Joe's Auto Service")
+        #expect(nextScan.category == "Transport & Travel")
+        #expect(nextScan.scope == .business)
+        #expect(nextScan.matchedVendorRule != nil)
+    }
+
+    @Test("Budget evaluation and price comparison from photo")
+    func budgetsAndPriceComparison() {
+        let now = Date()
+        let r1 = ReceiptRecord(
+            status: .extracted,
+            merchant: "Shoprite",
+            transactionDate: now.addingTimeInterval(-86400),
+            currency: "ZMW",
+            total: 19.00,
+            category: "Groceries",
+            lineItems: [LineItem(description: "Water 500ml", quantity: 2, unitPrice: 9.50, amount: 19.00)]
+        )
+        let r2 = ReceiptRecord(
+            status: .extracted,
+            merchant: "Bread Cafe",
+            transactionDate: now,
+            currency: "ZMW",
+            total: 24.00,
+            category: "Meals & Supplies",
+            lineItems: [LineItem(description: "Water 500ml", quantity: 2, unitPrice: 12.00, amount: 24.00)]
+        )
+
+        let report = ReceiptAnalytics.buildReport([r1, r2], period: .allTime, currency: "ZMW", now: now)
+        let budget = CurrencyBudget(currency: "ZMW", monthlyLimit: 40.0, categoryLimits: ["Groceries": 25.0])
+        let status = ReceiptAnalytics.evaluateBudget(summary: report.activeCurrencySummary, budget: budget)
+        #expect(status?.isOverBudget == true)
+        #expect(status?.spent == 43.0)
+        #expect(status?.categoryStatuses.first?.category == "Groceries")
+
+        let catalog = ReceiptAnalytics.buildPriceCatalog(from: [r1, r2], currency: "ZMW")
+        #expect(catalog.count == 1)
+        #expect(catalog[0].lowestMerchant == "Shoprite")
+        #expect(catalog[0].lowestUnitPrice == 9.50)
+
+        let scanned = ReceiptQuickParser.parse(ocrText: "Water 500ml K11.40", fallbackCurrency: "ZMW")
+        let matches = ReceiptAnalytics.compareScannedPhoto(parsed: scanned, catalog: catalog, currency: "ZMW")
+        #expect(matches.count == 1)
+        #expect(matches[0].historical?.lowestMerchant == "Shoprite")
+        #expect(matches[0].deltaPercent == 20.0)
     }
 }

@@ -27,6 +27,7 @@ public struct PreparedReceiptImage: Sendable {
     public let filter: ImageFilterMode
     public let sha256: String
     public let didAutoCrop: Bool
+    public let isLikelyHandwritten: Bool
     public let processingMilliseconds: Int
 
     public var bytesSaved: Int { max(0, originalBytes - compressedBytes) }
@@ -94,8 +95,10 @@ public enum ImagePrepPipeline {
             didAutoCrop = true
         }
 
-        // 3. Enhancement filter tuned for crisp receipt legibility & smaller file sizes.
-        image = applyFilter(config.filter, to: image)
+        // 3. Detect colored/ballpoint ink (handwritten docs/vouchers) so harsh B&W thresholding doesn't wash it out.
+        let inkDetected = detectColoredInkOnPaper(in: image)
+        let effectiveFilter: ImageFilterMode = (config.filter == .documentBW && inkDetected) ? .enhanced : config.filter
+        image = applyFilter(effectiveFilter, to: image)
 
         // 4. Downscale longest edge to config.maxDimension without upscaling.
         let srcWidth = Int(image.extent.width.rounded())
@@ -145,9 +148,10 @@ public enum ImagePrepPipeline {
             height: cgImage.height,
             qualityUsed: quality,
             format: config.format,
-            filter: config.filter,
+            filter: effectiveFilter,
             sha256: hash,
             didAutoCrop: didAutoCrop,
+            isLikelyHandwritten: inkDetected,
             processingMilliseconds: elapsedMs
         )
     }
@@ -165,6 +169,7 @@ public enum ImagePrepPipeline {
             let request = VNRecognizeTextRequest()
             request.recognitionLevel = .accurate
             request.usesLanguageCorrection = true
+            request.automaticallyDetectsLanguage = true
 
             let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
             do {
@@ -256,6 +261,56 @@ public enum ImagePrepPipeline {
         #else
         return nil
         #endif
+    }
+
+    // MARK: - Handwritten / Ballpoint Ink Detection
+
+    /// Fast tiny-grid chroma check: returns true when blue/red/purple pen strokes appear on bright paper,
+    /// so we preserve them with `.enhanced` instead of washing them out with harsh B&W thresholding.
+    public static func detectColoredInkOnPaper(in image: CIImage) -> Bool {
+        let extent = image.extent
+        guard extent.width > 80, extent.height > 80 else { return false }
+        let targetW: CGFloat = 96
+        let scale = targetW / extent.width
+        let targetH = max(1, (extent.height * scale).rounded())
+        let scaled = image
+            .transformed(by: CGAffineTransform(translationX: -extent.origin.x, y: -extent.origin.y))
+            .transformed(by: CGAffineTransform(scaleX: scale, y: targetH / extent.height))
+
+        let w = Int(targetW)
+        let h = Int(targetH)
+        var rgba = [UInt8](repeating: 0, count: w * h * 4)
+        context.render(
+            scaled,
+            toBitmap: &rgba,
+            rowBytes: w * 4,
+            bounds: CGRect(x: 0, y: 0, width: w, height: h),
+            format: .RGBA8,
+            colorSpace: CGColorSpaceCreateDeviceRGB()
+        )
+
+        var brightPaperPixels = 0
+        var coloredInkPixels = 0
+        for i in stride(from: 0, to: rgba.count, by: 4) {
+            let r = Int(rgba[i])
+            let g = Int(rgba[i + 1])
+            let b = Int(rgba[i + 2])
+            let maxC = max(r, max(g, b))
+            let minC = min(r, min(g, b))
+            let lum = (r * 3 + g * 6 + b) / 10
+            if lum >= 175 && (maxC - minC) < 28 {
+                brightPaperPixels += 1
+            } else if lum >= 35 && lum <= 205 && (maxC - minC) >= 38 {
+                // Blue or red/purple ink stroke standing out against white paper
+                if b > r + 22 || r > g + 35 {
+                    coloredInkPixels += 1
+                }
+            }
+        }
+        let total = max(1, w * h)
+        let paperRatio = Double(brightPaperPixels) / Double(total)
+        let inkRatio = Double(coloredInkPixels) / Double(total)
+        return paperRatio >= 0.35 && inkRatio >= 0.008 && inkRatio <= 0.30
     }
 
     // MARK: - Filters & Encoding

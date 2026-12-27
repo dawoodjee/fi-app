@@ -11,14 +11,14 @@ import android.graphics.Paint
 import android.graphics.Rect
 import android.media.ExifInterface
 import android.net.Uri
-import com.fi.core.FiBridge
+import com.fi.app.core.RecognizedTextBox
+import com.fi.app.model.CompressionPreset
+import com.fi.app.model.ImageFilterMode
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
-import org.json.JSONArray
-import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -26,14 +26,15 @@ import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 /**
- * Optimized Android counterpart to `FiApp/Services/ImagePrepPipeline.swift`.
- * - Subsampled JPEG decode (`inSampleSize`) avoids allocating full 12–64 MP camera buffers
- * - Fast 160px luminance grid auto-crop detects receipt paper against darker desk surfaces
- * - 2-step adaptive JPEG compression targets Swift `ReceiptCore`'s byte budget
- * - Offline ML Kit text recognition with safe timeout fallback (uses Play Services so APK stays 16 KB aligned)
+ * Pure-Kotlin Android image prep & ML Kit OCR pipeline:
+ * - Zero JNI / NDK bridge dependencies
+ * - Subsampled JPEG decode avoids full 12–64 MP camera allocations
+ * - Automatic colored/ballpoint pen ink detection switches `document_bw` -> `enhanced` so handwriting isn't washed out
+ * - Fast 160px bright-paper auto-crop & 2-step adaptive JPEG compression
  */
 object ReceiptImagePrep {
 
@@ -48,16 +49,10 @@ object ReceiptImagePrep {
         val filter: String,
         val sha256: String,
         val didAutoCrop: Boolean,
+        val isLikelyHandwritten: Boolean,
         val processingMs: Long,
         val previewBitmap: Bitmap
-    ) {
-        val savingsPercent: Int
-            get() {
-                if (originalBytes <= 0) return 0
-                val saved = maxOf(0, originalBytes - compressedBytes)
-                return ((saved.toDouble() / originalBytes.toDouble()) * 100.0).toInt()
-            }
-    }
+    )
 
     fun readBytes(context: Context, uri: Uri): ByteArray? =
         context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
@@ -65,56 +60,44 @@ object ReceiptImagePrep {
     fun prepare(
         context: Context,
         rawBytes: ByteArray,
-        filterMode: String = "document_bw",
-        initialQuality: Int = 75,
+        filterMode: String = ImageFilterMode.DOCUMENT_BW.rawValue,
+        preset: CompressionPreset = CompressionPreset.BALANCED,
         autoCrop: Boolean = true
     ): Result? {
         val startNs = System.nanoTime()
+        val maxDim = preset.maxDimension
+        val targetMaxBytes = preset.targetMaxBytes
 
-        // Ask Swift ReceiptCore for the target dimensions & byte budget
-        val maxDim = FiBridge.recommendedMaxDimension().toInt()
-        val targetMaxBytes = FiBridge.recommendedTargetMaxBytes().toInt()
-
-        // 1. Subsampled decode (~2x maxDim) to keep memory & decode time low
         val decoded = decodeSubsampled(rawBytes, maxDim * 2) ?: return null
         val rotated = applyExifRotation(rawBytes, decoded)
 
-        // 2. Fast optional bright-paper auto-crop on a tiny 160px grid
         var working = rotated
         var didCrop = false
         if (autoCrop) {
-            val cropRect = detectBrightReceiptBounds(rotated)
-            if (cropRect != null) {
-                working = Bitmap.createBitmap(
-                    rotated,
-                    cropRect.left,
-                    cropRect.top,
-                    cropRect.width(),
-                    cropRect.height()
-                )
+            detectBrightReceiptBounds(rotated)?.let { r ->
+                working = Bitmap.createBitmap(rotated, r.left, r.top, r.width(), r.height())
                 didCrop = true
             }
         }
 
-        // 3. Scale to Swift's recommended max dimension
-        val targetW = FiBridge.scaledWidth(working.width.toLong(), working.height.toLong(), maxDim.toLong()).toInt()
-        val targetH = FiBridge.scaledHeight(working.width.toLong(), working.height.toLong(), maxDim.toLong()).toInt()
+        val (targetW, targetH) = scaledDimensions(working.width, working.height, maxDim)
         val resized = if (targetW < working.width || targetH < working.height) {
             Bitmap.createScaledBitmap(working, targetW, targetH, true)
-        } else {
-            working
-        }
+        } else working
 
-        // 4. Filter tuned for receipt legibility & smaller file sizes
-        val filtered = applyFilter(resized, filterMode)
+        // Auto-preserve handwritten/colored pen ink instead of washing it out with B&W thresholding.
+        val inkDetected = detectColoredInkOnPaper(resized)
+        val effectiveFilter = if (filterMode == ImageFilterMode.DOCUMENT_BW.rawValue && inkDetected) {
+            ImageFilterMode.ENHANCED.rawValue
+        } else filterMode
 
-        // 5. Smart 2-step adaptive JPEG compression toward targetMaxBytes
-        var quality = initialQuality.coerceIn(45, 95)
+        val filtered = applyFilter(resized, effectiveFilter)
+
+        var quality = preset.initialQuality.coerceIn(45, 95)
         var jpegBytes = compressJpeg(filtered, quality)
         if (jpegBytes.size > targetMaxBytes && quality > 45) {
             val ratio = targetMaxBytes.toDouble() / jpegBytes.size.toDouble()
-            val estimated = (quality * sqrt(ratio) * 0.94).toInt().coerceIn(45, quality - 6)
-            quality = estimated
+            quality = (quality * sqrt(ratio) * 0.94).toInt().coerceIn(45, quality - 6)
             jpegBytes = compressJpeg(filtered, quality)
             if (jpegBytes.size > targetMaxBytes && quality > 45) {
                 quality = 45
@@ -123,15 +106,12 @@ object ReceiptImagePrep {
         }
 
         val shaPrefix = MessageDigest.getInstance("SHA-256")
-            .digest(jpegBytes)
-            .take(8)
-            .joinToString("") { "%02x".format(it) }
+            .digest(jpegBytes).take(8).joinToString("") { "%02x".format(it) }
 
         val dir = File(context.filesDir, "receipts").apply { mkdirs() }
         val filename = "receipt_${UUID.randomUUID().toString().take(8).lowercase()}.jpg"
         val outFile = File(dir, filename)
         outFile.writeBytes(jpegBytes)
-
         val elapsedMs = maxOf(1L, (System.nanoTime() - startNs) / 1_000_000L)
 
         return Result(
@@ -142,26 +122,23 @@ object ReceiptImagePrep {
             width = filtered.width,
             height = filtered.height,
             qualityUsed = quality,
-            filter = filterMode,
+            filter = effectiveFilter,
             sha256 = shaPrefix,
             didAutoCrop = didCrop,
+            isLikelyHandwritten = inkDetected,
             processingMs = elapsedMs,
             previewBitmap = filtered
         )
     }
 
-    /**
-     * Runs offline on-device OCR via Play Services ML Kit and returns a JSON array of
-     * normalized top-left bounding boxes for Swift `ReceiptQuickParser.reconstructLines(from:)`.
-     */
-    fun recognizeTextBoxesBlocking(bitmap: Bitmap): String {
-        val w = maxOf(1, bitmap.width).toFloat()
-        val h = maxOf(1, bitmap.height).toFloat()
+    fun recognizeTextBoxesBlocking(bitmap: Bitmap): List<RecognizedTextBox> {
+        val w = maxOf(1, bitmap.width).toDouble()
+        val h = maxOf(1, bitmap.height).toDouble()
         return try {
             val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
             val input = InputImage.fromBitmap(bitmap, 0)
             val latch = CountDownLatch(1)
-            val out = JSONArray()
+            val out = mutableListOf<RecognizedTextBox>()
             recognizer.process(input)
                 .addOnSuccessListener { result ->
                     for (block in result.textBlocks) {
@@ -169,71 +146,70 @@ object ReceiptImagePrep {
                             val box = line.boundingBox ?: continue
                             val text = line.text.trim()
                             if (text.isEmpty()) continue
-                            out.put(
-                                JSONObject().apply {
-                                    put("text", text)
-                                    put("minX", (box.left / w).toDouble().coerceIn(0.0, 1.0))
-                                    put("minY", (box.top / h).toDouble().coerceIn(0.0, 1.0))
-                                    put("maxX", (box.right / w).toDouble().coerceIn(0.0, 1.0))
-                                    put("maxY", (box.bottom / h).toDouble().coerceIn(0.0, 1.0))
-                                    put("confidence", (line.confidence ?: 0.85f).toDouble().coerceIn(0.0, 1.0))
-                                }
+                            out.add(
+                                RecognizedTextBox(
+                                    text = text,
+                                    minX = (box.left / w).coerceIn(0.0, 1.0),
+                                    minY = (box.top / h).coerceIn(0.0, 1.0),
+                                    maxX = (box.right / w).coerceIn(0.0, 1.0),
+                                    maxY = (box.bottom / h).coerceIn(0.0, 1.0),
+                                    confidence = (line.confidence ?: 0.82f).toDouble().coerceIn(0.0, 1.0)
+                                )
                             )
                         }
                     }
                     latch.countDown()
                 }
-                .addOnFailureListener {
-                    latch.countDown()
-                }
-            latch.await(2800, TimeUnit.MILLISECONDS)
+                .addOnFailureListener { latch.countDown() }
+            latch.await(3000, TimeUnit.MILLISECONDS)
             recognizer.close()
-            out.toString()
+            out
         } catch (_: Throwable) {
-            "[]"
+            emptyList()
         }
     }
 
-    /** Generates a crisp QR code bitmap using ZXing for team invites & device linking. */
-    fun generateQRBitmap(payload: String, sizePx: Int = 512): Bitmap? {
-        return try {
-            val matrix = QRCodeWriter().encode(payload, BarcodeFormat.QR_CODE, sizePx, sizePx)
-            val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
-            for (x in 0 until sizePx) {
-                for (y in 0 until sizePx) {
-                    bmp.setPixel(x, y, if (matrix.get(x, y)) android.graphics.Color.BLACK else android.graphics.Color.WHITE)
-                }
+    fun generateQRBitmap(payload: String, sizePx: Int = 512): Bitmap? = try {
+        val matrix = QRCodeWriter().encode(payload, BarcodeFormat.QR_CODE, sizePx, sizePx)
+        val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+        for (x in 0 until sizePx) {
+            for (y in 0 until sizePx) {
+                bmp.setPixel(x, y, if (matrix.get(x, y)) android.graphics.Color.BLACK else android.graphics.Color.WHITE)
             }
-            bmp
-        } catch (_: Throwable) {
-            null
         }
+        bmp
+    } catch (_: Throwable) {
+        null
     }
 
-    /**
-     * Runs offline on-device OCR via Play Services ML Kit with a 2.5s timeout.
-     * Safe to call on a background thread; returns "" if Play Services or OCR is unavailable.
-     */
-    fun recognizeTextBlocking(bitmap: Bitmap): String {
-        return try {
-            val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
-            val input = InputImage.fromBitmap(bitmap, 0)
-            val latch = CountDownLatch(1)
-            var extracted = ""
-            recognizer.process(input)
-                .addOnSuccessListener { result ->
-                    extracted = result.text ?: ""
-                    latch.countDown()
-                }
-                .addOnFailureListener {
-                    latch.countDown()
-                }
-            latch.await(2500, TimeUnit.MILLISECONDS)
-            recognizer.close()
-            extracted.trim()
-        } catch (_: Throwable) {
-            ""
+    private fun scaledDimensions(width: Int, height: Int, maxDim: Int): Pair<Int, Int> {
+        val longest = maxOf(width, height)
+        if (longest <= maxDim || longest <= 0) return width to height
+        val scale = maxDim.toDouble() / longest.toDouble()
+        return maxOf(1, (width * scale).roundToInt()) to maxOf(1, (height * scale).roundToInt())
+    }
+
+    private fun detectColoredInkOnPaper(bitmap: Bitmap): Boolean {
+        if (bitmap.width < 80 || bitmap.height < 80) return false
+        val w = 96
+        val h = maxOf(1, (bitmap.height.toFloat() / bitmap.width.toFloat() * w).toInt())
+        val tiny = Bitmap.createScaledBitmap(bitmap, w, h, false)
+        val pixels = IntArray(w * h)
+        tiny.getPixels(pixels, 0, w, 0, 0, w, h)
+        var paper = 0
+        var coloredInk = 0
+        for (p in pixels) {
+            val r = (p shr 16) and 0xFF
+            val g = (p shr 8) and 0xFF
+            val b = p and 0xFF
+            val maxC = maxOf(r, g, b)
+            val minC = minOf(r, g, b)
+            val lum = (r * 3 + g * 6 + b) / 10
+            if (lum >= 175 && (maxC - minC) < 28) paper++
+            else if (lum in 35..205 && (maxC - minC) >= 38 && (b > r + 22 || r > g + 35)) coloredInk++
         }
+        val total = maxOf(1, pixels.size).toDouble()
+        return (paper / total) >= 0.35 && (coloredInk / total) in 0.008..0.30
     }
 
     private fun decodeSubsampled(rawBytes: ByteArray, reqMaxDim: Int): Bitmap? {
@@ -241,32 +217,21 @@ object ReceiptImagePrep {
         BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
         val longest = maxOf(bounds.outWidth, bounds.outHeight)
         var sample = 1
-        while (longest / sample > reqMaxDim) {
-            sample *= 2
-        }
+        while (longest / sample > reqMaxDim) sample *= 2
         return BitmapFactory.decodeByteArray(
-            rawBytes,
-            0,
-            rawBytes.size,
-            BitmapFactory.Options().apply { inSampleSize = sample }
+            rawBytes, 0, rawBytes.size, BitmapFactory.Options().apply { inSampleSize = sample }
         )
     }
 
-    /**
-     * Detects a bright paper receipt surrounded by a darker surface using a tiny 160px luminance grid.
-     * Returns null if the image is already tightly cropped or contrast is too low.
-     */
     private fun detectBrightReceiptBounds(bitmap: Bitmap): Rect? {
         val w = bitmap.width
         val h = bitmap.height
         if (w < 200 || h < 200) return null
-
         val gridW = 160
         val gridH = maxOf(1, (h.toFloat() / w.toFloat() * gridW).toInt())
         val tiny = Bitmap.createScaledBitmap(bitmap, gridW, gridH, false)
         val pixels = IntArray(gridW * gridH)
         tiny.getPixels(pixels, 0, gridW, 0, 0, gridW, gridH)
-
         var lumSum = 0L
         var edgeSum = 0L
         var edgeCount = 0L
@@ -274,30 +239,19 @@ object ReceiptImagePrep {
         for (y in 0 until gridH) {
             for (x in 0 until gridW) {
                 val p = pixels[y * gridW + x]
-                val r = (p shr 16) and 0xFF
-                val g = (p shr 8) and 0xFF
-                val b = p and 0xFF
-                val l = (r * 3 + g * 6 + b) / 10
+                val l = (((p shr 16) and 0xFF) * 3 + ((p shr 8) and 0xFF) * 6 + (p and 0xFF)) / 10
                 lum[y * gridW + x] = l
                 lumSum += l
                 if (x < 6 || x >= gridW - 6 || y < 6 || y >= gridH - 6) {
-                    edgeSum += l
-                    edgeCount++
+                    edgeSum += l; edgeCount++
                 }
             }
         }
         val avgEdge = if (edgeCount > 0) edgeSum.toDouble() / edgeCount else 0.0
         val avgAll = lumSum.toDouble() / pixels.size
-        // Only trim when borders are noticeably darker than the paper interior
         if (avgAll - avgEdge < 16.0) return null
-
         val threshold = (avgEdge + 24.0).coerceAtLeast(135.0)
-        var minX = gridW
-        var maxX = 0
-        var minY = gridH
-        var maxY = 0
-        var bright = 0
-
+        var minX = gridW; var maxX = 0; var minY = gridH; var maxY = 0; var bright = 0
         for (y in 0 until gridH) {
             for (x in 0 until gridW) {
                 if (lum[y * gridW + x] >= threshold) {
@@ -309,65 +263,39 @@ object ReceiptImagePrep {
                 }
             }
         }
-
         if (bright < (pixels.size * 0.18).toInt() || minX >= maxX || minY >= maxY) return null
         val pad = 4
-        val left = ((maxOf(0, minX - pad)).toFloat() / gridW * w).toInt()
-        val top = ((maxOf(0, minY - pad)).toFloat() / gridH * h).toInt()
-        val right = ((minOf(gridW, maxX + pad)).toFloat() / gridW * w).toInt()
-        val bottom = ((minOf(gridH, maxY + pad)).toFloat() / gridH * h).toInt()
-
+        val left = (maxOf(0, minX - pad).toFloat() / gridW * w).toInt()
+        val top = (maxOf(0, minY - pad).toFloat() / gridH * h).toInt()
+        val right = (minOf(gridW, maxX + pad).toFloat() / gridW * w).toInt()
+        val bottom = (minOf(gridH, maxY + pad).toFloat() / gridH * h).toInt()
         val areaRatio = ((right - left).toDouble() * (bottom - top).toDouble()) / (w.toDouble() * h.toDouble())
         if (areaRatio < 0.35 || areaRatio > 0.94) return null
         return Rect(left, top, right, bottom)
     }
 
-    private fun compressJpeg(bitmap: Bitmap, quality: Int): ByteArray {
-        val out = ByteArrayOutputStream()
-        bitmap.compress(Bitmap.CompressFormat.JPEG, quality, out)
-        return out.toByteArray()
-    }
+    private fun compressJpeg(bitmap: Bitmap, quality: Int): ByteArray =
+        ByteArrayOutputStream().apply { bitmap.compress(Bitmap.CompressFormat.JPEG, quality, this) }.toByteArray()
 
     private fun applyFilter(source: Bitmap, filterMode: String): Bitmap {
-        if (filterMode == "original") return source
-
+        if (filterMode == ImageFilterMode.ORIGINAL.rawValue) return source
         val cm = when (filterMode) {
-            "document_bw" -> {
+            ImageFilterMode.DOCUMENT_BW.rawValue -> {
                 val sat = ColorMatrix().apply { setSaturation(0f) }
-                val contrast = 1.35f
-                val translate = (-0.5f * contrast + 0.5f) * 255f + 12f
-                val boost = ColorMatrix(
-                    floatArrayOf(
-                        contrast, 0f, 0f, 0f, translate,
-                        0f, contrast, 0f, 0f, translate,
-                        0f, 0f, contrast, 0f, translate,
-                        0f, 0f, 0f, 1f, 0f
-                    )
-                )
-                sat.postConcat(boost)
+                val c = 1.35f
+                val t = (-0.5f * c + 0.5f) * 255f + 12f
+                sat.postConcat(ColorMatrix(floatArrayOf(c, 0f, 0f, 0f, t, 0f, c, 0f, 0f, t, 0f, 0f, c, 0f, t, 0f, 0f, 0f, 1f, 0f)))
                 sat
             }
-            "enhanced" -> {
-                val contrast = 1.18f
-                val translate = (-0.5f * contrast + 0.5f) * 255f + 6f
-                ColorMatrix(
-                    floatArrayOf(
-                        contrast, 0f, 0f, 0f, translate,
-                        0f, contrast, 0f, 0f, translate,
-                        0f, 0f, contrast, 0f, translate,
-                        0f, 0f, 0f, 1f, 0f
-                    )
-                )
+            ImageFilterMode.ENHANCED.rawValue -> {
+                val c = 1.18f
+                val t = (-0.5f * c + 0.5f) * 255f + 6f
+                ColorMatrix(floatArrayOf(c, 0f, 0f, 0f, t, 0f, c, 0f, 0f, t, 0f, 0f, c, 0f, t, 0f, 0f, 0f, 1f, 0f))
             }
             else -> return source
         }
-
         val out = Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(out)
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            colorFilter = ColorMatrixColorFilter(cm)
-        }
-        canvas.drawBitmap(source, 0f, 0f, paint)
+        Canvas(out).drawBitmap(source, 0f, 0f, Paint(Paint.ANTI_ALIAS_FLAG).apply { colorFilter = ColorMatrixColorFilter(cm) })
         return out
     }
 
@@ -385,11 +313,6 @@ object ReceiptImagePrep {
             else -> 0f
         }
         if (degrees == 0f) return bitmap
-        val matrix = Matrix().apply { postRotate(degrees) }
-        return Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+        return Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, Matrix().apply { postRotate(degrees) }, true)
     }
-
-    fun formatBytes(bytes: Int): String =
-        if (bytes >= 1_000_000) "%.1f MB".format(bytes / 1_000_000.0)
-        else "${maxOf(1, (bytes / 1_000.0).toInt())} KB"
 }
