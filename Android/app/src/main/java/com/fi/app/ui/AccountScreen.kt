@@ -107,6 +107,7 @@ fun AccountScreen(store: FiStore) {
     var configMessage by remember { mutableStateOf<String?>(null) }
     var isTestingLocalAI by remember { mutableStateOf(false) }
     var localAIMessage by remember { mutableStateOf<String?>(null) }
+    var showWhatsNew by remember { mutableStateOf(false) }
 
     LaunchedEffect(store.activeAccountID, store.activeSession?.companyName, store.activeSession?.workspaceStage) {
         store.activeSession?.let { s ->
@@ -264,14 +265,20 @@ fun AccountScreen(store: FiStore) {
                             Text("Link Device")
                         }
                     }
-                    OutlinedButton(onClick = {
-                        scope.launch {
-                            store.refreshProfile()
-                            store.pullFromFrappe()
-                            authStatus = "Updated."
+                    val isBusy = store.isPulling || store.isSyncingBatch
+                    OutlinedButton(
+                        enabled = !isBusy,
+                        onClick = {
+                            scope.launch {
+                                authStatus = store.refreshAll()
+                            }
                         }
-                    }) {
-                        Icon(Icons.Outlined.Refresh, null, modifier = Modifier.size(16.dp))
+                    ) {
+                        if (isBusy) {
+                            androidx.compose.material3.CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        } else {
+                            Icon(Icons.Outlined.Refresh, null, modifier = Modifier.size(16.dp))
+                        }
                     }
                 }
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -593,7 +600,21 @@ fun AccountScreen(store: FiStore) {
                 Spacer(Modifier.width(12.dp))
                 Column {
                     Text("Fi", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                    Text("Version ${FiAppInfo.VERSION}", fontFamily = SpaceMonoRegularFamily, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                        modifier = Modifier
+                            .padding(vertical = 2.dp)
+                            .clickable { showWhatsNew = true }
+                    ) {
+                        Text(
+                            "Version ${FiAppInfo.VERSION}  ·  What's new",
+                            fontFamily = SpaceMonoRegularFamily,
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
                     Text("Free & open source · Bring your own AI", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
@@ -658,6 +679,40 @@ fun AccountScreen(store: FiStore) {
 
     selfLink?.let { link ->
         QRDisplayDialog(title = "Link Another Device", link = link, onDismiss = { selfLink = null })
+    }
+
+    if (showWhatsNew) {
+        AlertDialog(
+            onDismissRequest = { showWhatsNew = false },
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    FiLogoBadge(size = 28.dp)
+                    Column {
+                        Text("What's New", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        Text(FiAppInfo.VERSION, fontFamily = SpaceMonoRegularFamily, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    com.fi.shared.FiSharedInfo.whatsNew.forEach { entry ->
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(entry.version, fontFamily = SpaceMonoRegularFamily, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                Text(entry.title, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            entry.items.forEach { line ->
+                                Text("•  $line", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showWhatsNew = false }) { Text("Done") } }
+        )
     }
 }
 

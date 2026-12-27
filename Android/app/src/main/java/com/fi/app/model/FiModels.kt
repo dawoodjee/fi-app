@@ -16,7 +16,7 @@ import java.util.UUID
  */
 object FiAppInfo {
     const val MINOR = 7
-    const val IMPROVEMENT = 2
+    const val IMPROVEMENT = 3
     const val DEBUG = 0
     val VERSION: String = if (DEBUG > 0) "0.$MINOR.$IMPROVEMENT.$DEBUG" else "0.$MINOR.$IMPROVEMENT"
     const val AUTHOR_NAME = "Adam Dawoodjee"
@@ -53,7 +53,7 @@ enum class ExpenseScope(val rawValue: String, val displayName: String) {
 
 enum class ReceiptStatus(val rawValue: String, val displayName: String) {
     CAPTURED("captured", "Saved"),
-    READY_FOR_AI("ready_for_ai", "Processing"),
+    READY_FOR_AI("ready_for_ai", "Needs review"),
     EXTRACTED("extracted", "Verified"),
     SYNCED("synced", "Verified");
 

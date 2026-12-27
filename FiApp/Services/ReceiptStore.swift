@@ -72,6 +72,11 @@ public final class ReceiptStore {
     public var lastSyncError: String?
     public var isProcessingQuickCapture: Bool = false
     public var isSyncingBatch: Bool = false
+    public var isRefreshing: Bool = false
+    public var refreshStatusMessage: String? = nil
+    public var availableUpdateVersion: String? = nil
+    public var availableUpdateURL: URL = FiAppInfo.githubURL.appendingPathComponent("releases/latest")
+    public var availableUpdateNotes: String? = nil
     public var lastScanQualityScore: Double? = nil
 
     public var localCategories: [String] = ReceiptCategories.all
@@ -175,6 +180,11 @@ public final class ReceiptStore {
                 guard let self else { return }
                 await self.refreshProfile()
                 try? await self.pullFromFrappe()
+                await self.checkForUpdate()
+            }
+        } else {
+            Task { [weak self] in
+                await self?.checkForUpdate()
             }
         }
     }
@@ -412,6 +422,9 @@ public final class ReceiptStore {
                 if let pm = ai.paymentMethod, !pm.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { record.paymentMethod = pm }
                 if let items = ai.lineItems, !items.isEmpty { record.lineItems = items }
             }
+        }
+        if !record.merchant.isEmpty, (record.total ?? 0) > 0, (parsed.isGoodQuality || parsed.mathVerified) {
+            record.status = .extracted
         }
 
         if !allowDuplicate, let dup = ReceiptAnalytics.findDuplicate(candidate: record, imageSha256: prepared.sha256, existing: receipts) {
@@ -658,6 +671,53 @@ public final class ReceiptStore {
             await syncAllPending()
         }
         try? await pullFromFrappe()
+    }
+
+    public func checkForUpdate() async {
+        let base = (frappeSession?.siteURL ?? "https://fi.bantoo.app")
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+        guard let url = URL(string: "\(base)/api/method/fi.api.ping") else { return }
+        do {
+            let (data, resp) = try await URLSession.shared.data(from: url)
+            guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
+                  let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let msg = json["message"] as? [String: Any],
+                  let remoteVer = msg["version"] as? String else { return }
+            if FiAppInfo.isNewerVersion(remoteVer, than: FiAppInfo.version) {
+                availableUpdateVersion = remoteVer
+                if let urlStr = msg["release_url"] as? String, let parsedURL = URL(string: urlStr) {
+                    availableUpdateURL = parsedURL
+                }
+                availableUpdateNotes = msg["release_notes"] as? String
+            } else {
+                availableUpdateVersion = nil
+                availableUpdateNotes = nil
+            }
+        } catch {
+            // Silent on offline launch
+        }
+    }
+
+    public func refreshAll() async {
+        guard !isRefreshing else { return }
+        isRefreshing = true
+        refreshStatusMessage = nil
+        lastSyncError = nil
+        if isSignedIn {
+            await refreshProfile()
+            await syncAllPending()
+            try? await pullFromFrappe()
+        }
+        await checkForUpdate()
+        isRefreshing = false
+        refreshStatusMessage = lastSyncError ?? (isSignedIn ? "Synced · \(receipts.count) receipts" : "Sign in to sync")
+        let captured = refreshStatusMessage
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2.5))
+            if self?.refreshStatusMessage == captured {
+                self?.refreshStatusMessage = nil
+            }
+        }
     }
 
     public func switchAccount(to accountID: String) {

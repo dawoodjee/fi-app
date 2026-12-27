@@ -52,6 +52,8 @@ private var offlineQueueCount: Int = 0
 private var uploadProgress: String? = null
 private var pendingDuplicateFiles: MutableList<Pair<File, String>> = mutableListOf()
 private var selectedForApproval: MutableSet<String> = mutableSetOf()
+private var availableUpdateVersion: String? = null
+private var showWhatsNewModal: Boolean = false
 
 fun main() {
     injectStyles()
@@ -59,6 +61,7 @@ fun main() {
         flushOfflineQueue()
     })
     refreshOfflineQueueCount()
+    checkForWebUpdate()
     render()
     if (authToken.isNotEmpty()) {
         loadAllData()
@@ -379,6 +382,63 @@ private fun loadAllData() {
     }
 }
 
+private fun checkForWebUpdate() {
+    apiCall("GET", "/api/method/fi.api.ping").then<Unit> { msg: dynamic ->
+        val remoteVer = (msg?.version as? String)?.trim().orEmpty()
+        if (remoteVer.isNotEmpty() && FiSharedInfo.isNewerVersion(remoteVer, FiSharedInfo.VERSION)) {
+            availableUpdateVersion = remoteVer
+            render()
+        }
+    }.catch { _: Throwable -> Unit }
+}
+
+private fun reloadWithFreshCache() {
+    try {
+        val cachesObj: dynamic = js("window.caches")
+        if (cachesObj != null) {
+            cachesObj.keys().then { keys: Array<String> ->
+                for (k in keys) cachesObj.delete(k)
+                window.location.reload()
+            }.catch { window.location.reload() }
+        } else {
+            window.location.reload()
+        }
+    } catch (_: Throwable) {
+        window.location.reload()
+    }
+}
+
+private fun renderWhatsNewModal(): String {
+    val entriesHtml = FiSharedInfo.whatsNew.joinToString("\n") { entry ->
+        val items = entry.items.joinToString("") { """<div class="small" style="padding:1px 0">•&nbsp;&nbsp;${esc(it)}</div>""" }
+        """
+        <div style="margin-bottom:14px">
+            <div class="row" style="gap:8px;margin-bottom:4px">
+                <span class="mono small" style="font-weight:700">${esc(entry.version)}</span>
+                <span class="small muted" style="font-weight:600">${esc(entry.title)}</span>
+            </div>
+            $items
+        </div>
+        """.trimIndent()
+    }
+    return """
+        <div class="modal-bg" id="whats-new-bg">
+            <div class="modal" style="max-width:420px;padding:24px">
+                <div class="row" style="margin-bottom:14px">
+                    <div class="fi-badge" style="width:30px;height:30px;font-size:14px">Fi</div>
+                    <div>
+                        <div style="font-weight:700;font-size:16px">What's New</div>
+                        <div class="mono small muted">${FiSharedInfo.VERSION}</div>
+                    </div>
+                    <div class="spacer"></div>
+                    <button class="btn" id="btn-close-whats-new">Done</button>
+                </div>
+                <div style="border-top:1px solid var(--line);padding-top:14px">$entriesHtml</div>
+            </div>
+        </div>
+    """.trimIndent()
+}
+
 private fun render() {
     val root = document.getElementById("fi-root") ?: return
 
@@ -400,6 +460,8 @@ private fun render() {
     }
 
     val modalHtml = if (selectedReceipt != null) renderReceiptModal(selectedReceipt) else ""
+    val whatsNewHtml = if (showWhatsNewModal) renderWhatsNewModal() else ""
+    val updatePillHtml = if (availableUpdateVersion != null) """<button class="pill pill-green" id="btn-web-update" style="border:none;cursor:pointer;font-family:'Space Mono',monospace;font-size:11px">↑ ${esc(availableUpdateVersion)}</button>""" else ""
 
     root.innerHTML = """
         <div class="topbar">
@@ -417,6 +479,7 @@ private fun render() {
                     <button class="chip ${if (activeTab == "settings") "active" else ""}" data-tab="settings">Team &amp; Settings</button>
                 </div>
                 <div class="spacer"></div>
+                $updatePillHtml
                 <button class="btn" id="btn-refresh">${if (isLoading) "Loading…" else "Refresh"}</button>
                 <button class="btn" id="btn-signout">Sign Out</button>
             </div>
@@ -428,7 +491,7 @@ private fun render() {
             $bodyHtml
         </div>
         <div class="footer">
-            <div><strong style="color:#111113">Fi</strong> <span class="mono">${FiSharedInfo.VERSION}</span> · Free &amp; open source · Bring your own AI</div>
+            <div><strong style="color:#111113">Fi</strong> <button class="mono" data-open-whats-new="1" style="border:none;background:rgba(17,17,19,0.06);padding:2px 6px;border-radius:6px;cursor:pointer;color:var(--muted);font-size:12px">${FiSharedInfo.VERSION}</button> · Free &amp; open source · Bring your own AI</div>
             <div>
                 <a href="${FiSharedInfo.AUTHOR_URL}" target="_blank" rel="noopener">Made by ${FiSharedInfo.AUTHOR_NAME}</a>
                 &nbsp;·&nbsp;
@@ -438,6 +501,7 @@ private fun render() {
             </div>
         </div>
         $modalHtml
+        $whatsNewHtml
     """.trimIndent()
 
     bindTopBar()
@@ -531,7 +595,7 @@ private fun renderReceipts(): String {
             val statusPill = when (status) {
                 "extracted", "synced" -> """<span class="pill pill-green">Verified</span>"""
                 "captured" -> """<span class="pill pill-gray">Saved</span>"""
-                else -> """<span class="pill pill-orange">Processing</span>"""
+                else -> """<span class="pill pill-orange">Needs review</span>"""
             }
             val ap = (r.approvalStatus as? String) ?: "pending_review"
             val apPill = when (ap) {
@@ -936,7 +1000,7 @@ private fun renderSettings(): String {
                 <div class="fi-badge" style="width:40px;height:40px;font-size:18px">Fi</div>
                 <div>
                     <div style="font-weight:700">Fi Management Web App</div>
-                    <div class="mono small muted">Version ${FiSharedInfo.VERSION} · Free &amp; open source · Bring your own AI</div>
+                    <div class="small muted"><button class="mono" data-open-whats-new="1" style="border:none;background:rgba(17,17,19,0.06);padding:2px 6px;border-radius:6px;cursor:pointer;color:var(--muted);font-size:11px">Version ${FiSharedInfo.VERSION} · What's new</button> · Free &amp; open source · Bring your own AI</div>
                 </div>
                 <div class="spacer"></div>
                 <a class="btn" href="${FiSharedInfo.AUTHOR_URL}" target="_blank" rel="noopener">Made by ${FiSharedInfo.AUTHOR_NAME}</a>
@@ -956,7 +1020,14 @@ private fun bindTopBar() {
             render()
         })
     }
-    document.getElementById("btn-refresh")?.addEventListener("click", { loadAllData() })
+    document.getElementById("btn-refresh")?.addEventListener("click", { checkForWebUpdate(); loadAllData() })
+    document.getElementById("btn-web-update")?.addEventListener("click", { reloadWithFreshCache() })
+    document.getElementById("btn-close-whats-new")?.addEventListener("click", { showWhatsNewModal = false; render() })
+    val wnBtns = document.querySelectorAll("[data-open-whats-new]")
+    for (i in 0 until wnBtns.length) {
+        val el = wnBtns.item(i) as? Element ?: continue
+        el.addEventListener("click", { showWhatsNewModal = true; render() })
+    }
     document.getElementById("btn-sync-offline")?.addEventListener("click", { flushOfflineQueue() })
     document.getElementById("btn-signout")?.addEventListener("click", {
         authToken = ""; profile = null; receipts = emptyArray()

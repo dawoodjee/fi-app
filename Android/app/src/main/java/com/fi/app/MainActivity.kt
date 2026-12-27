@@ -1,6 +1,8 @@
 package com.fi.app
 
 import android.app.Activity
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -148,6 +150,8 @@ private fun FiRootApp(store: FiStore) {
     var photoPriceMatches by remember { mutableStateOf<List<PhotoPriceMatch>>(emptyList()) }
     var photoPriceRawBytes by remember { mutableStateOf<ByteArray?>(null) }
     var priceCheckMode by remember { mutableStateOf(false) }
+    var refreshToast by remember { mutableStateOf<String?>(null) }
+    var showUpdateDialog by remember { mutableStateOf(false) }
 
     val scannerClient = remember {
         val opts = GmsDocumentScannerOptions.Builder()
@@ -304,6 +308,7 @@ private fun FiRootApp(store: FiStore) {
     Scaffold(
         containerColor = FiPalette.canvas(),
         topBar = {
+            val isBusyRefreshing = store.isPulling || store.isSyncingBatch
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = FiPalette.canvas()),
                 navigationIcon = {
@@ -313,9 +318,39 @@ private fun FiRootApp(store: FiStore) {
                     Text(currentTab.title, fontWeight = FontWeight.SemiBold)
                 },
                 actions = {
+                    store.availableUpdateVersion?.let { ver ->
+                        Surface(
+                            shape = CircleShape,
+                            color = FiPalette.green.copy(alpha = 0.14f),
+                            modifier = Modifier
+                                .padding(end = 4.dp)
+                                .clickable { showUpdateDialog = true }
+                        ) {
+                            Text(
+                                "↑ $ver",
+                                color = FiPalette.green,
+                                fontFamily = SpaceMonoRegularFamily,
+                                fontSize = 11.sp,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
                     if (store.isSignedIn) {
-                        IconButton(onClick = { scope.launch { store.pullFromFrappe(); store.enqueueBackgroundSync() } }) {
-                            Icon(Icons.Outlined.Refresh, contentDescription = "Refresh")
+                        IconButton(
+                            enabled = !isBusyRefreshing,
+                            onClick = {
+                                scope.launch {
+                                    refreshToast = store.refreshAll()
+                                    kotlinx.coroutines.delay(2500)
+                                    refreshToast = null
+                                }
+                            }
+                        ) {
+                            if (isBusyRefreshing) {
+                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                            } else {
+                                Icon(Icons.Outlined.Refresh, contentDescription = "Refresh")
+                            }
                         }
                     }
                     if (currentTab == FiTab.RECEIPTS) {
@@ -356,8 +391,26 @@ private fun FiRootApp(store: FiStore) {
             }
         }
     ) { padding ->
+        Column(modifier = Modifier.fillMaxSize().padding(padding)) {
+            val bannerMsg = refreshToast ?: store.lastSyncError
+            if (bannerMsg != null) {
+                val isErr = store.lastSyncError != null && refreshToast == null
+                Surface(
+                    color = (if (isErr) FiPalette.red else FiPalette.green).copy(alpha = 0.12f),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        bannerMsg,
+                        color = if (isErr) FiPalette.red else FiPalette.green,
+                        style = MaterialTheme.typography.labelMedium,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                    )
+                }
+            }
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
         if (isExpanded) {
-            Row(modifier = Modifier.fillMaxSize().padding(padding)) {
+            Row(modifier = Modifier.fillMaxSize()) {
                 NavigationRail(containerColor = FiPalette.card()) {
                     Spacer(Modifier.height(8.dp))
                     FiLogoBadge(size = 34.dp)
@@ -390,8 +443,41 @@ private fun FiRootApp(store: FiStore) {
                 Box(modifier = Modifier.weight(1f).fillMaxHeight()) { scaffoldContent() }
             }
         } else {
-            Box(modifier = Modifier.fillMaxSize().padding(padding)) { scaffoldContent() }
+            Box(modifier = Modifier.fillMaxSize()) { scaffoldContent() }
         }
+            }
+        }
+    }
+
+    if (showUpdateDialog) {
+        val ver = store.availableUpdateVersion ?: ""
+        AlertDialog(
+            onDismissRequest = { showUpdateDialog = false },
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    FiLogoBadge(size = 28.dp)
+                    Column {
+                        Text("Update Available", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        Text("${FiAppInfo.VERSION}  →  $ver", fontFamily = SpaceMonoRegularFamily, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            },
+            text = {
+                Text(
+                    store.availableUpdateNotes ?: "A newer version of Fi is ready.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    showUpdateDialog = false
+                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(store.availableUpdateUrl)))
+                }) { Text("Update") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showUpdateDialog = false }) { Text("Later") }
+            }
+        )
     }
 
     // Multi-page reorder/stitch dialog

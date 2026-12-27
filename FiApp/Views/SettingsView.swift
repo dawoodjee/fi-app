@@ -48,6 +48,7 @@ struct SettingsView: View {
     @State private var copiedMCPConfig = false
     @State private var isTestingLocalAI = false
     @State private var localAIMessage: String?
+    @State private var showWhatsNew = false
 
     private static let mcpBinaryPath = "/Users/quan/Swift/MCP/fi-mcp"
 
@@ -104,6 +105,50 @@ struct SettingsView: View {
                 .frame(minWidth: 400, minHeight: 420)
                 #endif
         }
+        .sheet(isPresented: $showWhatsNew) {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 10) {
+                    FiLogoBadge(size: 30)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("What's New")
+                            .font(.headline)
+                        Text(FiAppInfo.version)
+                            .font(SpaceMonoFont.regular(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("Done") { showWhatsNew = false }
+                        .buttonStyle(.plain)
+                        .font(.subheadline.weight(.medium))
+                }
+                Divider()
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        ForEach(FiAppInfo.whatsNew) { entry in
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack(spacing: 8) {
+                                    Text(entry.version)
+                                        .font(SpaceMonoFont.regular(size: 11))
+                                    Text(entry.title)
+                                        .font(.caption.weight(.medium))
+                                        .foregroundStyle(.secondary)
+                                }
+                                ForEach(entry.items, id: \.self) { line in
+                                    Text("•  \(line)")
+                                        .font(.caption)
+                                        .foregroundStyle(.primary)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(22)
+            .presentationDetents([.medium])
+            #if os(macOS)
+            .frame(minWidth: 380, minHeight: 360)
+            #endif
+        }
         .onAppear {
             loadAdminFields()
         }
@@ -146,9 +191,17 @@ struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Fi")
                         .font(.subheadline.weight(.semibold))
-                    Text("Version \(FiAppInfo.version)")
-                        .font(SpaceMonoFont.regular(size: 11))
-                        .foregroundStyle(.secondary)
+                    Button {
+                        showWhatsNew = true
+                    } label: {
+                        Text("Version \(FiAppInfo.version)  ·  What's new")
+                            .font(SpaceMonoFont.regular(size: 11))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.secondary.opacity(0.10), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
                     Text("Free & open source · Bring your own AI")
                         .font(.caption2)
                         .foregroundStyle(.tertiary)

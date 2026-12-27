@@ -3,7 +3,7 @@ plugins {
 }
 
 group = "com.fi.web"
-version = "0.7.2"
+version = "0.7.3"
 
 repositories {
     mavenCentral()

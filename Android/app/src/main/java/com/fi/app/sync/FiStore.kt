@@ -12,8 +12,10 @@ import com.fi.app.core.FiQuickParser
 import com.fi.app.core.LocalAIConfig
 import com.fi.app.core.PhotoPriceMatch
 import com.fi.app.core.QuickParsedReceipt
+import com.fi.shared.FiSharedInfo
 import com.fi.shared.FiSharedTax
 import com.fi.shared.TaxPreset
+import com.fi.app.model.FiAppInfo
 import com.fi.app.model.CompressionPreset
 import com.fi.app.model.CurrencyBudget
 import com.fi.app.model.DocumentType
@@ -84,6 +86,12 @@ class FiStore(private val context: Context) {
     var isPulling by mutableStateOf(false)
         private set
     var lastSyncError by mutableStateOf<String?>(null)
+    var availableUpdateVersion by mutableStateOf<String?>(null)
+        private set
+    var availableUpdateUrl by mutableStateOf("https://github.com/dawoodjee/fi-app/releases/latest")
+        private set
+    var availableUpdateNotes by mutableStateOf<String?>(null)
+        private set
 
     var postScanMode by mutableStateOf(PostScanBehavior.fromRaw(prefs.getString("post_scan_mode", "preview")))
         private set
@@ -154,7 +162,10 @@ class FiStore(private val context: Context) {
                 refreshProfile()
                 pullFromFrappe()
                 enqueueBackgroundSync()
+                checkForUpdate()
             }
+        } else {
+            scope.launch { checkForUpdate() }
         }
     }
 
@@ -310,6 +321,9 @@ class FiStore(private val context: Context) {
                         lineItems = ai.lineItems.ifEmpty { record.lineItems }
                     )
                 }
+            }
+            if (record.merchant.isNotBlank() && (record.total ?: 0.0) > 0.0 && (parsed.isGoodQuality || parsed.mathVerified)) {
+                record = record.copy(status = ReceiptStatus.EXTRACTED)
             }
 
             if (!allowDuplicate) {
@@ -565,6 +579,33 @@ class FiStore(private val context: Context) {
             upsertSession(FiFrappeClient.fetchProfile(session))
         } catch (_: Exception) {
         }
+    }
+
+    suspend fun checkForUpdate() {
+        val site = activeSession?.siteURL ?: "https://fi.bantoo.app"
+        val ping = FiFrappeClient.fetchServerPing(site) ?: return
+        val (remoteVer, url, notes) = ping
+        if (FiSharedInfo.isNewerVersion(remoteVer, FiAppInfo.VERSION)) {
+            availableUpdateVersion = remoteVer
+            availableUpdateUrl = url
+            availableUpdateNotes = notes
+        } else {
+            availableUpdateVersion = null
+            availableUpdateNotes = null
+        }
+    }
+
+    suspend fun refreshAll(): String {
+        if (!isSignedIn) {
+            checkForUpdate()
+            return "Sign in to sync"
+        }
+        lastSyncError = null
+        refreshProfile()
+        drainUploadQueue()
+        pullFromFrappe()
+        checkForUpdate()
+        return lastSyncError ?: "Synced · ${receipts.size} receipts"
     }
 
     suspend fun saveSiteConfig(

@@ -312,7 +312,7 @@ struct ReceiptCoreTests {
         #expect(decoded.displayCompanyName == "Bantoo")
         #expect(decoded.defaultCurrency == "ZMW")
         #expect(decoded.accountID == "https://fi.bantoo.app|a@b.com")
-        #expect(ReceiptStatus.readyForAI.displayName == "Processing")
+        #expect(ReceiptStatus.readyForAI.displayName == "Needs review")
         #expect(ReceiptStatus.extracted.displayName == "Verified")
         #expect(decoded.workspaceStage == .pilot)
         #expect(!decoded.categories.isEmpty)
@@ -439,5 +439,14 @@ struct ReceiptCoreTests {
         #expect(TaxCountryPreset.ke.extractTaxId(from: "Nairobi Mart\nKRA PIN: P051234567A") == "P051234567A")
         #expect(TaxCountryPreset.zm.validateTax(subtotal: 100, tax: 16, total: 116) == true)
         #expect(TaxCountryPreset.zm.validateTax(subtotal: 100, tax: 5, total: 105) == false)
+    }
+
+    @Test("Version comparison and What's New entries")
+    func versionComparisonAndWhatsNew() {
+        #expect(FiAppInfo.isNewerVersion("0.7.4", than: "0.7.3") == true)
+        #expect(FiAppInfo.isNewerVersion("0.8.0", than: "0.7.9") == true)
+        #expect(FiAppInfo.isNewerVersion("0.7.3", than: "0.7.3") == false)
+        #expect(FiAppInfo.isNewerVersion("0.7.2", than: "0.7.3") == false)
+        #expect(!FiAppInfo.whatsNew.isEmpty)
     }
 }

@@ -2,9 +2,22 @@ import Foundation
 
 /// Canonical release metadata shared across Apple apps and documentation.
 /// Versioning format: `0.<minor>.<x>` for releases, `0.<minor>.<x>.<y>` only for debug versions (`y > 0`), no `v` prefix.
+public struct WhatsNewEntry: Identifiable, Sendable {
+    public let version: String
+    public let title: String
+    public let items: [String]
+    public var id: String { version }
+
+    public init(version: String, title: String, items: [String]) {
+        self.version = version
+        self.title = title
+        self.items = items
+    }
+}
+
 public enum FiAppInfo {
     public static let minor = 7
-    public static let improvement = 2
+    public static let improvement = 3
     public static let debug = 0
     public static let version: String = debug > 0 ? "0.\(minor).\(improvement).\(debug)" : "0.\(minor).\(improvement)"
     public static let marketingVersion = "0.\(minor).\(improvement)"
@@ -14,6 +27,61 @@ public enum FiAppInfo {
     public static let authorURL = URL(string: "https://adam.dawoodjee.com")!
     public static let githubURL = URL(string: "https://github.com/dawoodjee/fi-app")!
     public static let webURL = URL(string: "https://fi.bantoo.app")!
+
+    public static let whatsNew: [WhatsNewEntry] = [
+        WhatsNewEntry(
+            version: "0.7.3",
+            title: "Refresh, Updates & Review",
+            items: [
+                "Responsive Refresh with progress indicator and status feedback",
+                "Minimal home-screen update badge when a new version is available",
+                "Auto-verified complete scans and clearer 'Needs review' label",
+                "Tap the version number in About to view What's New"
+            ]
+        ),
+        WhatsNewEntry(
+            version: "0.7.2",
+            title: "Polish & Docs",
+            items: [
+                "Updated landing page with Local AI & Team Approvals cards",
+                "Refreshed README & roadmap documentation"
+            ]
+        ),
+        WhatsNewEntry(
+            version: "0.7.1",
+            title: "Local AI & Tax Presets",
+            items: [
+                "Wired offline Ollama / llama.cpp structuring into scan pipeline",
+                "Automatic TPIN / Tax ID extraction with country presets",
+                "Single-receipt Approve & Mark Reimbursed in web modal"
+            ]
+        ),
+        WhatsNewEntry(
+            version: "0.7.0",
+            title: "Zero-Cloud AI & Compliance",
+            items: [
+                "Added LocalAIExtractor & FiLocalAI engines",
+                "ZM, ZA, KE, GB & US tax compliance presets",
+                "GitHub Actions CI workflow"
+            ]
+        )
+    ]
+
+    public static func isNewerVersion(_ remote: String, than current: String = version) -> Bool {
+        let rParts = remote.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "^v", with: "", options: .regularExpression)
+            .split(separator: ".").map { Int($0) ?? 0 }
+        let cParts = current.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "^v", with: "", options: .regularExpression)
+            .split(separator: ".").map { Int($0) ?? 0 }
+        let maxLen = max(rParts.count, cParts.count)
+        for i in 0..<maxLen {
+            let rv = i < rParts.count ? rParts[i] : 0
+            let cv = i < cParts.count ? cParts[i] : 0
+            if rv != cv { return rv > cv }
+        }
+        return false
+    }
 }
 
 /// Distinguishes receipts from formal invoices.
@@ -58,7 +126,7 @@ public enum ReceiptStatus: String, Codable, CaseIterable, Identifiable, Sendable
     public var displayName: String {
         switch self {
         case .captured: "Saved"
-        case .readyForAI: "Processing"
+        case .readyForAI: "Needs review"
         case .extracted: "Verified"
         case .synced: "Verified"
         }

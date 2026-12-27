@@ -7,9 +7,15 @@ import kotlin.math.round
  * Pure Kotlin Multiplatform core shared by Android (`JVM`) and Management Web App (`Kotlin/JS`).
  * Zero platform-specific dependencies (`java.time`, `org.json`, DOM, etc.).
  */
+data class WhatsNewEntry(
+    val version: String,
+    val title: String,
+    val items: List<String>
+)
+
 object FiSharedInfo {
     const val MINOR = 7
-    const val IMPROVEMENT = 2
+    const val IMPROVEMENT = 3
     const val DEBUG = 0
     val VERSION: String = if (DEBUG > 0) "0.$MINOR.$IMPROVEMENT.$DEBUG" else "0.$MINOR.$IMPROVEMENT"
     const val AUTHOR_NAME = "Adam Dawoodjee"
@@ -17,6 +23,57 @@ object FiSharedInfo {
     const val AUTHOR_URL = "https://adam.dawoodjee.com"
     const val GITHUB_URL = "https://github.com/dawoodjee/fi-app"
     const val LANDING_URL = "/"
+
+    val whatsNew: List<WhatsNewEntry> = listOf(
+        WhatsNewEntry(
+            version = "0.7.3",
+            title = "Refresh, Updates & Review",
+            items = listOf(
+                "Responsive Refresh with progress indicator and status feedback",
+                "Minimal home-screen update badge when a new version is available",
+                "Auto-verified complete scans and clearer 'Needs review' label",
+                "Tap the version number in About to view What's New"
+            )
+        ),
+        WhatsNewEntry(
+            version = "0.7.2",
+            title = "Polish & Docs",
+            items = listOf(
+                "Updated landing page with Local AI & Team Approvals cards",
+                "Refreshed README & roadmap documentation"
+            )
+        ),
+        WhatsNewEntry(
+            version = "0.7.1",
+            title = "Local AI & Tax Presets",
+            items = listOf(
+                "Wired offline Ollama / llama.cpp structuring into scan pipeline",
+                "Automatic TPIN / Tax ID extraction with country presets",
+                "Single-receipt Approve & Mark Reimbursed in web modal"
+            )
+        ),
+        WhatsNewEntry(
+            version = "0.7.0",
+            title = "Zero-Cloud AI & Compliance",
+            items = listOf(
+                "Added LocalAIExtractor & FiLocalAI engines",
+                "ZM, ZA, KE, GB & US tax compliance presets",
+                "GitHub Actions CI workflow"
+            )
+        )
+    )
+
+    fun isNewerVersion(remote: String, current: String = VERSION): Boolean {
+        val rParts = remote.trim().removePrefix("v").split(".").map { it.toIntOrNull() ?: 0 }
+        val cParts = current.trim().removePrefix("v").split(".").map { it.toIntOrNull() ?: 0 }
+        val maxLen = maxOf(rParts.size, cParts.size)
+        for (i in 0 until maxLen) {
+            val rv = rParts.getOrElse(i) { 0 }
+            val cv = cParts.getOrElse(i) { 0 }
+            if (rv != cv) return rv > cv
+        }
+        return false
+    }
 }
 
 object FiSharedFormat {

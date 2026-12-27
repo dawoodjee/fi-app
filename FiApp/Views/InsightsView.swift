@@ -140,19 +140,17 @@ struct InsightsView: View {
                 if store.isSignedIn {
                     Button {
                         Task {
-                            isPulling = true
-                            try? await store.pullFromFrappe()
-                            isPulling = false
-                            showBanner("Synced latest receipts from Frappe")
+                            await store.refreshAll()
+                            if let msg = store.refreshStatusMessage { showBanner(msg) }
                         }
                     } label: {
-                        if isPulling {
+                        if store.isRefreshing {
                             ProgressView().controlSize(.small)
                         } else {
                             Label("Refresh", systemImage: "arrow.triangle.2.circlepath")
                         }
                     }
-                    .disabled(isPulling)
+                    .disabled(store.isRefreshing)
                 }
 
                 Menu {

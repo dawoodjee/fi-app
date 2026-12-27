@@ -55,5 +55,11 @@ class FiSharedCoreTest {
         assertEquals("1001234567", FiSharedTax.extractTaxId("Lusaka Shop\nTPIN: 1001234567\nTotal K116.00", TaxPreset.ZM))
         assertEquals("P051234567A", FiSharedTax.extractTaxId("KRA PIN: P051234567A", TaxPreset.KE))
         assertTrue(FiSharedTax.validateTaxAmount(100.0, 16.0, 116.0, TaxPreset.ZM))
+
+        assertTrue(FiSharedInfo.isNewerVersion("0.7.4", "0.7.3"))
+        assertTrue(FiSharedInfo.isNewerVersion("0.8.0", "0.7.9"))
+        assertTrue(!FiSharedInfo.isNewerVersion("0.7.3", "0.7.3"))
+        assertTrue(!FiSharedInfo.isNewerVersion("0.7.2", "0.7.3"))
+        assertTrue(FiSharedInfo.whatsNew.isNotEmpty())
     }
 }

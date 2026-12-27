@@ -10,6 +10,7 @@ struct InboxView: View {
     var showLeadingLogo: Bool = false
 
     @State private var isDropTargeted = false
+    @State private var showUpdateSheet = false
 
     private var report: ReceiptReport {
         ReceiptAnalytics.buildReport(store.receipts, period: .allTime, scope: store.selectedScopeFilter)
@@ -44,9 +45,24 @@ struct InboxView: View {
                 }
 
                 // Live activity / clarity / pending upload banners
-                if store.isProcessingQuickCapture || lowQualityBanner != nil || (store.isSignedIn && store.pendingSyncCount > 0) {
+                if store.isProcessingQuickCapture || store.refreshStatusMessage != nil || store.lastSyncError != nil || lowQualityBanner != nil || (store.isSignedIn && store.pendingSyncCount > 0) {
                     Section {
                         VStack(spacing: 8) {
+                            if let msg = store.refreshStatusMessage ?? store.lastSyncError {
+                                let isErr = store.lastSyncError != nil && store.refreshStatusMessage == nil
+                                HStack(spacing: 8) {
+                                    Image(systemName: isErr ? "exclamationmark.triangle" : "checkmark.circle")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(isErr ? Color.red : Color.green)
+                                    Text(msg)
+                                        .font(.caption.weight(.medium))
+                                        .foregroundStyle(isErr ? Color.red : Color.green)
+                                    Spacer()
+                                }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 7)
+                                .background((isErr ? Color.red : Color.green).opacity(0.1), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            }
                             if store.isProcessingQuickCapture {
                                 HStack(spacing: 8) {
                                     ProgressView().controlSize(.small)
@@ -167,7 +183,7 @@ struct InboxView: View {
                             Text("Recent")
                             Spacer()
                             if report.readyForAICount > 0 {
-                                Label("\(report.readyForAICount) processing", systemImage: "clock")
+                                Label("\(report.readyForAICount) needs review", systemImage: "clock")
                                     .font(.caption2.weight(.medium))
                                     .foregroundStyle(.orange)
                             }
@@ -178,7 +194,7 @@ struct InboxView: View {
             .listStyle(.plain)
             .searchable(text: $store.searchQuery, prompt: "Search merchant or category")
             .refreshable {
-                try? await store.pullFromFrappe()
+                await store.refreshAll()
             }
             .overlay {
                 if isDropTargeted {
@@ -253,12 +269,31 @@ struct InboxView: View {
                 #endif
             }
             ToolbarItemGroup(placement: .primaryAction) {
+                if let updateVer = store.availableUpdateVersion {
+                    Button {
+                        showUpdateSheet = true
+                    } label: {
+                        Text("↑ \(updateVer)")
+                            .font(SpaceMonoFont.regular(size: 11))
+                            .foregroundStyle(.green)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(Color.green.opacity(0.12), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Update available")
+                }
                 if store.isSignedIn {
                     Button {
-                        Task { try? await store.pullFromFrappe() }
+                        Task { await store.refreshAll() }
                     } label: {
-                        Label("Refresh", systemImage: "arrow.triangle.2.circlepath")
+                        if store.isRefreshing {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Label("Refresh", systemImage: "arrow.triangle.2.circlepath")
+                        }
                     }
+                    .disabled(store.isRefreshing)
                     .help("Refresh synced receipts")
                 }
                 Button(action: onImportTap) {
@@ -270,6 +305,39 @@ struct InboxView: View {
                 }
                 .help("Scan a receipt or invoice")
             }
+        }
+        .sheet(isPresented: $showUpdateSheet) {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 10) {
+                    FiLogoBadge(size: 32)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Update Available")
+                            .font(.headline)
+                        Text("\(FiAppInfo.version)  →  \(store.availableUpdateVersion ?? "")")
+                            .font(SpaceMonoFont.regular(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                }
+                Text(store.availableUpdateNotes ?? "A newer version of Fi is available.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                HStack {
+                    Button("Later") { showUpdateSheet = false }
+                    Spacer()
+                    Link(destination: store.availableUpdateURL) {
+                        Text("Get Update")
+                            .fontWeight(.semibold)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.primary)
+                }
+            }
+            .padding(22)
+            .presentationDetents([.height(220)])
+            #if os(macOS)
+            .frame(minWidth: 340)
+            #endif
         }
     }
 

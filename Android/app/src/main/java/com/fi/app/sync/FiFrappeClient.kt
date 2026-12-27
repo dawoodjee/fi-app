@@ -76,6 +76,22 @@ object FiFrappeClient {
         return null
     }
 
+    suspend fun fetchServerPing(siteURL: String = "https://fi.bantoo.app"): Triple<String, String, String>? =
+        withContext(Dispatchers.IO) {
+            try {
+                val base = FrappeSession.normalizeSiteURL(siteURL)
+                val res = requestJson("GET", "$base/api/method/fi.api.ping", null, null)
+                val msg = res.optJSONObject("message") ?: return@withContext null
+                val ver = msg.optString("version").trim()
+                if (ver.isEmpty()) return@withContext null
+                val url = msg.optString("release_url").ifBlank { "https://github.com/dawoodjee/fi-app/releases/latest" }
+                val notes = msg.optString("release_notes").ifBlank { "A newer version of Fi is available." }
+                Triple(ver, url, notes)
+            } catch (_: Exception) {
+                null
+            }
+        }
+
     suspend fun login(
         siteURL: String,
         username: String,
