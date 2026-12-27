@@ -2,8 +2,22 @@ package com.fi.app.ui
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -486,6 +500,7 @@ fun ReceiptDetailPane(
                 InlineEditableText(
                     value = receipt.paymentMethod,
                     placeholder = "Add payment",
+                    textAlign = TextAlign.End,
                     onCommit = { next -> store.recordUserAdjustment(receipt, receipt.copy(paymentMethod = next.trim())) }
                 )
             }
@@ -496,6 +511,7 @@ fun ReceiptDetailPane(
                     value = receipt.taxAmount?.let { String.format(java.util.Locale.US, "%.2f", it) }.orEmpty(),
                     placeholder = "0.00",
                     mono = true,
+                    textAlign = TextAlign.End,
                     onCommit = { next ->
                         val parsed = next.replace(",", "").trim().toDoubleOrNull()
                         store.recordUserAdjustment(receipt, receipt.copy(taxAmount = parsed))
@@ -509,6 +525,7 @@ fun ReceiptDetailPane(
                     placeholder = "0.00",
                     mono = true,
                     bold = true,
+                    textAlign = TextAlign.End,
                     onCommit = { next ->
                         val parsed = next.replace(",", "").trim().toDoubleOrNull()
                         store.recordUserAdjustment(receipt, receipt.copy(total = parsed))
@@ -543,19 +560,29 @@ fun ReceiptDetailPane(
                     val norm = FiAnalytics.normalizeItemName(item.description)
                     val match = catalog.firstOrNull { it.normalizedName == norm && it.observations.size >= 2 }
                     val unit = if (item.unitPrice > 0) item.unitPrice else item.amount
-                    Surface(
-                        onClick = { editingItem = item },
-                        shape = RoundedCornerShape(10.dp),
-                        color = FiPalette.subtleFill().copy(alpha = 0.55f),
-                        border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)),
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
+                    val dotColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.20f)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { editingItem = item }
+                            .padding(vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(item.description, style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                item.description,
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.drawBehind {
+                                    val y = size.height + 1.dp.toPx()
+                                    drawLine(
+                                        color = dotColor,
+                                        start = Offset(0f, y),
+                                        end = Offset(size.width, y),
+                                        strokeWidth = 1.dp.toPx(),
+                                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(3f, 5f))
+                                    )
+                                }
+                            )
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text(
                                     "${FiFormat.qty(item.quantity)} × ${FiFormat.money(unit, receipt.currency)}",
@@ -574,10 +601,8 @@ fun ReceiptDetailPane(
                             }
                         }
                         Text(FiFormat.money(item.amount, receipt.currency), fontFamily = SpaceMonoRegularFamily, fontSize = 14.sp)
-                        Spacer(Modifier.width(6.dp))
-                        Icon(Icons.Outlined.Edit, null, tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f), modifier = Modifier.size(14.dp))
                     }
-                    }
+                    if (idx < receipt.lineItems.lastIndex) HorizontalDivider(color = FiPalette.hairline())
                 }
             }
         }
@@ -802,7 +827,8 @@ private fun EditReceiptDialog(
 }
 
 /**
- * Click-to-edit inline text with a subtle dashed/outlined pill and pencil cue so editable values stand out cleanly.
+ * Seamless inline editable text: faint dotted underline at rest, smooth solid underline on focus,
+ * zero box chrome and zero layout expansion.
  */
 @Composable
 fun InlineEditableText(
@@ -810,62 +836,67 @@ fun InlineEditableText(
     placeholder: String,
     mono: Boolean = false,
     bold: Boolean = false,
+    textAlign: TextAlign = TextAlign.Start,
     onCommit: (String) -> Unit
 ) {
-    var editing by remember(value) { mutableStateOf(false) }
     var draft by remember(value) { mutableStateOf(value) }
+    var isFocused by remember { mutableStateOf(false) }
+    var hadFocus by remember { mutableStateOf(false) }
+    val focusManager = LocalFocusManager.current
+    val lineAlpha by animateFloatAsState(
+        targetValue = if (isFocused) 0.55f else 0.22f,
+        animationSpec = tween(durationMillis = 160),
+        label = "inlineUnderlineAlpha"
+    )
+    val lineColor = MaterialTheme.colorScheme.onSurface.copy(alpha = lineAlpha)
+    val baseStyle = if (bold && !mono) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodyMedium
+    val style = TextStyle(
+        fontFamily = if (mono) SpaceMonoRegularFamily else baseStyle.fontFamily,
+        fontSize = baseStyle.fontSize,
+        fontWeight = if (bold) FontWeight.SemiBold else FontWeight.Normal,
+        color = MaterialTheme.colorScheme.onSurface,
+        textAlign = textAlign
+    )
 
-    if (editing) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            OutlinedTextField(
-                value = draft,
-                onValueChange = { draft = it },
-                placeholder = { Text(placeholder) },
-                singleLine = true,
-                modifier = Modifier.width(190.dp)
-            )
-            IconButton(
-                onClick = {
-                    editing = false
+    BasicTextField(
+        value = draft,
+        onValueChange = { draft = it },
+        textStyle = style,
+        singleLine = true,
+        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+        keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
+        modifier = Modifier
+            .onFocusChanged { state ->
+                if (state.isFocused) {
+                    hadFocus = true
+                } else if (hadFocus) {
+                    hadFocus = false
                     if (draft != value) onCommit(draft)
-                },
-                modifier = Modifier.size(30.dp)
-            ) {
-                Icon(Icons.Outlined.Check, contentDescription = "Save", tint = FiPalette.green, modifier = Modifier.size(18.dp))
+                }
+                isFocused = state.isFocused
             }
-            IconButton(
-                onClick = { editing = false; draft = value },
-                modifier = Modifier.size(30.dp)
-            ) {
-                Icon(Icons.Outlined.Close, contentDescription = "Cancel", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+            .padding(bottom = 2.dp)
+            .drawBehind {
+                val y = size.height
+                drawLine(
+                    color = lineColor,
+                    start = Offset(0f, y),
+                    end = Offset(size.width, y),
+                    strokeWidth = 1.dp.toPx(),
+                    pathEffect = if (isFocused) null else PathEffect.dashPathEffect(floatArrayOf(3f, 5f))
+                )
+            },
+        decorationBox = { innerTextField ->
+            Box(contentAlignment = if (textAlign == TextAlign.End) Alignment.CenterEnd else Alignment.CenterStart) {
+                if (draft.isEmpty()) {
+                    Text(
+                        text = placeholder,
+                        style = style.copy(color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f))
+                    )
+                }
+                innerTextField()
             }
         }
-    } else {
-        Surface(
-            onClick = { draft = value; editing = true },
-            shape = RoundedCornerShape(8.dp),
-            color = FiPalette.subtleFill().copy(alpha = 0.55f),
-            border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.30f))
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
-            ) {
-                Text(
-                    text = value.ifBlank { placeholder },
-                    fontFamily = if (mono) SpaceMonoRegularFamily else null,
-                    fontWeight = if (bold) FontWeight.SemiBold else FontWeight.Normal,
-                    style = if (bold && !mono) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodyMedium,
-                    color = if (value.isBlank()) MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f) else MaterialTheme.colorScheme.onSurface
-                )
-                Icon(
-                    imageVector = Icons.Outlined.Edit,
-                    contentDescription = "Edit",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
-                    modifier = Modifier.size(13.dp)
-                )
-            }
-        }
-    }
+    )
 }

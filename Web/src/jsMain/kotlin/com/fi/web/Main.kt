@@ -166,27 +166,21 @@ private fun injectStyles() {
         }
         input:focus, select:focus, textarea:focus { outline: 2px solid #111113; outline-offset: -1px; }
         .inline-edit {
-            border: 1px solid transparent;
-            border-bottom: 1.5px dashed rgba(17,17,19,0.28);
-            border-radius: 6px;
-            background: rgba(17,17,19,0.02);
-            padding: 5px 8px;
-            transition: background .15s, border-color .15s;
+            border: none;
+            border-bottom: 1.5px dotted rgba(17,17,19,0.22);
+            border-radius: 0;
+            background: transparent;
+            padding: 2px 0;
+            transition: border-color .16s ease;
         }
         .inline-edit:hover {
-            background: rgba(17,17,19,0.055);
-            border-bottom-color: rgba(17,17,19,0.55);
+            border-bottom-color: rgba(17,17,19,0.42);
         }
         .inline-edit:focus {
-            background: #fff;
-            border: 1px solid #111113;
+            border: none;
+            border-bottom: 1.5px solid rgba(17,17,19,0.60);
             outline: none;
-        }
-        .edit-cue {
-            font-size: 11px;
-            color: var(--muted);
-            margin-left: 4px;
-            opacity: .75;
+            background: transparent;
         }
         .table-wrap { overflow-x: auto; }
         table { width: 100%; border-collapse: collapse; font-size: 13px; }
@@ -617,7 +611,7 @@ private fun renderReceiptModal(r: dynamic): String {
             val amt = money(qty * unit, cur)
             """
             <div class="row" style="margin-bottom:8px;gap:8px">
-                <input class="li-desc inline-edit" data-li-idx="$idx" value="$desc" placeholder="Item description ✎" style="flex:2;min-width:160px">
+                <input class="li-desc inline-edit" data-li-idx="$idx" value="$desc" placeholder="Item description" style="flex:2;min-width:160px">
                 <input class="li-qty inline-edit" data-li-idx="$idx" type="number" step="0.01" value="$qty" placeholder="Qty" style="width:76px">
                 <input class="li-unit inline-edit" data-li-idx="$idx" type="number" step="0.01" value="$unit" placeholder="Price" style="width:96px">
                 <span class="mono small" style="min-width:80px;text-align:right">$amt</span>
@@ -643,17 +637,17 @@ private fun renderReceiptModal(r: dynamic): String {
             <div class="modal" style="padding:26px">
                 <div class="row" style="margin-bottom:18px">
                     <div style="flex:1;min-width:220px">
-                        <input id="edit-merch" class="inline-edit" value="$merch" placeholder="Merchant name ✎" style="font-size:18px;font-weight:700;width:100%" data-tip="Click to edit merchant name">
-                        <div class="small muted mono" style="margin-top:4px">$remoteName <span class="edit-cue">✎ Click any dashed field to edit</span></div>
+                        <input id="edit-merch" class="inline-edit" value="$merch" placeholder="Merchant name" style="font-size:18px;font-weight:700;width:100%" data-tip="Click to edit">
+                        <div class="small muted mono" style="margin-top:4px">$remoteName</div>
                     </div>
                     <div class="spacer"></div>
                     <button class="btn" id="btn-close-modal" data-tip="Close inspector">Close</button>
                 </div>
                 <div style="text-align:center;margin-bottom:18px;background:var(--bg);padding:14px;border-radius:14px">$imgHtml</div>
                 <div class="grid-3" style="margin-bottom:14px">
-                    <div><div class="label">Total <span class="edit-cue">✎</span></div><input id="edit-total" class="inline-edit mono" value="$total" placeholder="0.00" style="width:100%;margin-top:4px"></div>
-                    <div><div class="label">Tax / VAT <span class="edit-cue">✎</span></div><input id="edit-tax" class="inline-edit mono" value="$tax" placeholder="0.00" style="width:100%;margin-top:4px"></div>
-                    <div><div class="label">Currency <span class="edit-cue">✎</span></div><input id="edit-cur" class="inline-edit mono" value="$cur" style="width:100%;margin-top:4px"></div>
+                    <div><div class="label">Total</div><input id="edit-total" class="inline-edit mono" value="$total" placeholder="0.00" style="width:100%;margin-top:4px"></div>
+                    <div><div class="label">Tax / VAT</div><input id="edit-tax" class="inline-edit mono" value="$tax" placeholder="0.00" style="width:100%;margin-top:4px"></div>
+                    <div><div class="label">Currency</div><input id="edit-cur" class="inline-edit mono" value="$cur" style="width:100%;margin-top:4px"></div>
                 </div>
                 <div class="grid-3" style="margin-bottom:16px">
                     <div><div class="label">Category</div><select id="edit-cat" style="width:100%;margin-top:4px">$catOptions</select></div>
@@ -661,7 +655,7 @@ private fun renderReceiptModal(r: dynamic): String {
                         <option value="business" ${if (scope == "business") "selected" else ""}>Business</option>
                         <option value="personal" ${if (scope == "personal") "selected" else ""}>Personal</option>
                     </select></div>
-                    <div><div class="label">Notes <span class="edit-cue">✎</span></div><input id="edit-notes" class="inline-edit" value="$notes" placeholder="Add note" style="width:100%;margin-top:4px"></div>
+                    <div><div class="label">Notes</div><input id="edit-notes" class="inline-edit" value="$notes" placeholder="Add note" style="width:100%;margin-top:4px"></div>
                 </div>
                 <div style="margin-bottom:18px;padding:14px;background:var(--bg);border-radius:14px">
                     <div class="row" style="margin-bottom:10px">

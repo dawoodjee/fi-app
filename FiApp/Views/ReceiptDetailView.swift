@@ -194,7 +194,8 @@ struct ReceiptDetailView: View {
                 InlineEditableValue(
                     value: receipt.merchant,
                     placeholder: "Merchant name",
-                    bold: true
+                    bold: true,
+                    alignment: .leading
                 ) { next in
                     var updated = receipt
                     updated.merchant = next.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -309,7 +310,7 @@ struct ReceiptDetailView: View {
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                 Spacer()
-                InlineEditableValue(value: receipt.paymentMethod, placeholder: "Add payment") { next in
+                InlineEditableValue(value: receipt.paymentMethod, placeholder: "Add payment", alignment: .trailing) { next in
                     var updated = receipt
                     updated.paymentMethod = next.trimmingCharacters(in: .whitespacesAndNewlines)
                     store.recordUserAdjustment(original: receipt, updated: updated)
@@ -326,7 +327,8 @@ struct ReceiptDetailView: View {
                 InlineEditableValue(
                     value: receipt.taxAmount.map { String(format: "%.2f", $0) } ?? "",
                     placeholder: "0.00",
-                    mono: true
+                    mono: true,
+                    alignment: .trailing
                 ) { next in
                     var updated = receipt
                     updated.taxAmount = Double(next.replacingOccurrences(of: ",", with: "").trimmingCharacters(in: .whitespaces))
@@ -342,7 +344,8 @@ struct ReceiptDetailView: View {
                     value: receipt.total.map { String(format: "%.2f", $0) } ?? "",
                     placeholder: "0.00",
                     mono: true,
-                    bold: true
+                    bold: true,
+                    alignment: .trailing
                 ) { next in
                     var updated = receipt
                     updated.total = Double(next.replacingOccurrences(of: ",", with: "").trimmingCharacters(in: .whitespaces))
@@ -409,6 +412,12 @@ struct ReceiptDetailView: View {
                                 Text(item.description)
                                     .font(.subheadline)
                                     .foregroundStyle(.primary)
+                                    .overlay(alignment: .bottom) {
+                                        Rectangle()
+                                            .stroke(style: StrokeStyle(lineWidth: 0.75, dash: [1.5, 3]))
+                                            .foregroundStyle(Color.primary.opacity(0.18))
+                                            .frame(height: 0.75)
+                                    }
                                 HStack(spacing: 6) {
                                     Text("\(formatQty(item.quantity)) × \(ReceiptFormat.money(item.unitPrice, currency: receipt.currency))")
                                         .font(.caption2)
@@ -434,22 +443,12 @@ struct ReceiptDetailView: View {
                                 .font(.subheadline.weight(.medium))
                                 .foregroundStyle(.primary)
                                 .monospacedDigit()
-                            Image(systemName: "pencil")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary.opacity(0.75))
                         }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 8)
-                        .background(Color.primary.opacity(0.025), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .strokeBorder(style: StrokeStyle(lineWidth: 0.75, dash: [3, 2]))
-                                .foregroundStyle(Color.primary.opacity(0.14))
-                        )
+                        .padding(.vertical, 6)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .help("Tap to edit item")
+                    .help("Click to edit item")
 
                     if idx < receipt.lineItems.count - 1 {
                         Divider().opacity(0.45)
@@ -739,77 +738,50 @@ private struct EditLineItemSheet: View {
     }
 }
 
-/// Click-to-edit inline text with a subtle dashed underline and pencil cue so editable values feel unmistakably interactive.
+/// Seamless inline editable text: faint dotted underline at rest, smooth solid underline when focused, zero box chrome.
 private struct InlineEditableValue: View {
     let value: String
     let placeholder: String
     var mono: Bool = false
     var bold: Bool = false
+    var alignment: TextAlignment = .leading
     let onCommit: (String) -> Void
 
-    @State private var isEditing = false
     @State private var draft = ""
     @FocusState private var isFocused: Bool
 
     var body: some View {
-        if isEditing {
-            HStack(spacing: 6) {
-                TextField(placeholder, text: $draft)
-                    .font(mono ? .subheadline.monospacedDigit() : .subheadline)
-                    .fontWeight(bold ? .semibold : .regular)
-                    .textFieldStyle(.roundedBorder)
-                    .focused($isFocused)
-                    .onSubmit(commit)
-                    .frame(minWidth: 110, maxWidth: 240)
-                Button(action: commit) {
-                    Image(systemName: "checkmark.circle.fill")
-                        .foregroundStyle(.green)
-                }
-                .buttonStyle(.plain)
-                Button {
-                    isEditing = false
-                } label: {
-                    Image(systemName: "xmark.circle")
-                        .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
+        TextField(placeholder, text: $draft)
+            .font(mono ? .subheadline.monospacedDigit() : .subheadline)
+            .fontWeight(bold ? .semibold : .regular)
+            .multilineTextAlignment(alignment)
+            .textFieldStyle(.plain)
+            .focused($isFocused)
+            .padding(.bottom, 2)
+            .fixedSize(horizontal: false, vertical: true)
+            .overlay(alignment: .bottom) {
+                Rectangle()
+                    .stroke(
+                        style: StrokeStyle(
+                            lineWidth: isFocused ? 1.0 : 0.9,
+                            dash: isFocused ? [] : [1.5, 3]
+                        )
+                    )
+                    .foregroundStyle(Color.primary.opacity(isFocused ? 0.50 : 0.20))
+                    .frame(height: 1)
+                    .animation(.easeInOut(duration: 0.16), value: isFocused)
             }
-        } else {
-            Button {
-                draft = value
-                isEditing = true
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-                    isFocused = true
-                }
-            } label: {
-                HStack(spacing: 5) {
-                    Text(value.isEmpty ? placeholder : value)
-                        .font(mono ? .subheadline.monospacedDigit() : .subheadline)
-                        .fontWeight(bold ? .semibold : .regular)
-                        .foregroundStyle(value.isEmpty ? .tertiary : .primary)
-                        .lineLimit(2)
-                    Image(systemName: "pencil")
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(.secondary.opacity(0.65))
-                }
-                .padding(.horizontal, 7)
-                .padding(.vertical, 3)
-                .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                .overlay(alignment: .bottom) {
-                    Rectangle()
-                        .stroke(style: StrokeStyle(lineWidth: 0.75, dash: [3, 2]))
-                        .foregroundStyle(Color.primary.opacity(0.22))
-                        .frame(height: 0.75)
-                        .padding(.horizontal, 4)
-                }
+            .onAppear { draft = value }
+            .onChange(of: value) { _, newValue in
+                if !isFocused { draft = newValue }
             }
-            .buttonStyle(.plain)
-            .help("Click to edit")
-        }
+            .onSubmit(commit)
+            .onChange(of: isFocused) { wasFocused, nowFocused in
+                if wasFocused && !nowFocused { commit() }
+            }
     }
 
     private func commit() {
-        isEditing = false
         if draft != value {
             onCommit(draft)
         }
