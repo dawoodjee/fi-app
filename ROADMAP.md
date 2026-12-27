@@ -18,9 +18,5 @@
 - **`0.5.2`** — Seamless faint dotted-underline inline editing across Apple, Android & Web (zero box chrome, smooth transition).
 - **`0.6.0`** — Team approval workflow (`Pending Review → Approved → Reimbursed`) with Admin batch actions, receipt splits & per-user monthly spending caps, reimbursement summary export (CSV & Print/PDF), auto-verify on manual edits, and MCP tools `fi_set_approval_status` & `fi_reimbursement_summary`.
 - **`0.7.0`** — **Local AI extraction engine** (`LocalAIExtractor` / `FiLocalAI` over OpenAI-compatible/Ollama endpoints, zero cloud), **country-aware tax compliance presets** (`ZM · ZRA 16% TPIN`, `ZA · SARS 15%`, `KE · KRA 16%`, `GB · HMRC 20%`, `US`), inline-editable `Tax ID / TPIN` across Apple/Android/Web, and **GitHub Actions CI** (`.github/workflows/ci.yml`).
-
-## Planned Iterations
-
-### Stabilization & UX Cleanup (`0.7.1`, `0.7.2`)
-- Iteration 1: Remove remaining compiler warnings, tighten empty states & error banners, and ensure smooth keyboard/focus polish.
-- Iteration 2: End-to-end UX consistency audit across Apple, Android, Web & Frappe with final regression verification.
+- **`0.7.1`** — Wired Local AI & automatic Tax ID/TPIN extraction into Apple & Android capture pipelines, added **Local AI (Offline)** settings UI on Apple & Android, added Web **Tax Preset** selector and single-receipt **Approve / Mark Reimbursed** buttons in the modal, and eliminated the last Swift compiler warning.
+- **`0.7.2`** — Final UX & docs cleanup: updated landing page (`fi.bantoo.app`) with Local AI & Team Approvals cards, refreshed `README.md` & `ROADMAP.md`, Python syntax audit, and full regression verification across all targets.
