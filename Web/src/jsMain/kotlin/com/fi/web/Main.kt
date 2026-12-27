@@ -6,6 +6,7 @@ import com.fi.shared.FiSharedFormat
 import com.fi.shared.FiSharedInfo
 import com.fi.shared.QrSvg
 import com.fi.shared.SharedReceiptInput
+import com.fi.shared.SharedUserReimbursement
 import kotlinx.browser.document
 import kotlinx.browser.localStorage
 import kotlinx.browser.window
@@ -50,6 +51,7 @@ private var isOfflineCached: Boolean = false
 private var offlineQueueCount: Int = 0
 private var uploadProgress: String? = null
 private var pendingDuplicateFiles: MutableList<Pair<File, String>> = mutableListOf()
+private var selectedForApproval: MutableSet<String> = mutableSetOf()
 
 fun main() {
     injectStyles()
@@ -515,11 +517,13 @@ private fun renderReceipts(): String {
     val bizSpend = curItems.filter { it.scope == "business" }.sumOf { (it.total as? Number)?.toDouble() ?: 0.0 }
     val perSpend = curItems.filter { it.scope == "personal" }.sumOf { (it.total as? Number)?.toDouble() ?: 0.0 }
 
+    val isAdmin = profile?.is_admin == true || profile?.is_system_manager == true
     val rowsHtml = if (items.isEmpty()) {
         """<tr><td colspan="6" class="muted" style="text-align:center;padding:30px">No receipts found. Upload a receipt or scan with the Fi mobile app.</td></tr>"""
     } else {
         items.joinToString("\n") { r ->
             val id = esc(r.id as? String)
+            val remote = esc((r.frappeSync?.remoteName as? String) ?: "")
             val merch = esc((r.merchant as? String)?.ifBlank { "Untitled" } ?: "Untitled")
             val date = esc(((r.transactionDate as? String) ?: "").take(10))
             val cat = esc((r.category as? String) ?: "Uncategorized")
@@ -529,21 +533,41 @@ private fun renderReceipts(): String {
                 "captured" -> """<span class="pill pill-gray">Saved</span>"""
                 else -> """<span class="pill pill-orange">Processing</span>"""
             }
+            val ap = (r.approvalStatus as? String) ?: "pending_review"
+            val apPill = when (ap) {
+                "approved" -> """ <span class="pill pill-indigo">Approved</span>"""
+                "reimbursed" -> """ <span class="pill pill-green">Reimbursed</span>"""
+                "rejected" -> """ <span class="pill" style="background:rgba(220,38,38,0.12);color:var(--red)">Rejected</span>"""
+                else -> ""
+            }
             val handPill = if (r.isHandwritten == true) """ <span class="pill pill-indigo">Handwritten</span>""" else ""
             val cur = (r.currency as? String) ?: defCur
             val amt = (r.total as? Number)?.toDouble()?.let { money(it, cur) } ?: "—"
             val owner = esc((r.ownerFullName as? String) ?: "")
+            val chk = if (isAdmin && remote.isNotEmpty()) {
+                """<td onclick="event.stopPropagation()"><input type="checkbox" class="ap-chk" data-ap-name="$remote" ${if (remote in selectedForApproval) "checked" else ""}></td>"""
+            } else if (isAdmin) """<td></td>""" else ""
             """
             <tr class="clickable" data-open-id="$id">
+                $chk
                 <td><strong>$merch</strong><div class="small muted">$date · $owner</div></td>
                 <td><span class="pill pill-gray">$cat</span></td>
                 <td>${esc((r.scope as? String ?: "business").replaceFirstChar { it.uppercaseChar() })}</td>
-                <td>$statusPill$handPill</td>
+                <td>$statusPill$apPill$handPill</td>
                 <td class="mono" style="text-align:right">$amt</td>
             </tr>
             """.trimIndent()
         }
     }
+    val batchBarHtml = if (isAdmin && selectedForApproval.isNotEmpty()) {
+        """<div class="banner" style="margin-bottom:12px;background:#EEF2FF;color:#3730A3;display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+            <span><strong>${selectedForApproval.size}</strong> selected</span>
+            <div class="spacer"></div>
+            <button class="btn btn-primary" id="btn-batch-approve">Approve Selected</button>
+            <button class="btn" id="btn-batch-reimburse">Mark Reimbursed</button>
+            <button class="btn" id="btn-batch-clear">Clear</button>
+        </div>"""
+    } else ""
 
     return """
         <div class="grid-3">
@@ -574,9 +598,10 @@ private fun renderReceipts(): String {
                     <button class="btn" id="btn-skip-dups">Skip</button>
                 </div>
             """ else ""}
+            $batchBarHtml
             <div class="table-wrap">
                 <table>
-                    <thead><tr><th>Merchant</th><th>Category</th><th>Scope</th><th>Status</th><th style="text-align:right">Total</th></tr></thead>
+                    <thead><tr>${if (isAdmin) "<th style=\"width:30px\"></th>" else ""}<th>Merchant</th><th>Category</th><th>Scope</th><th>Status</th><th style="text-align:right">Total</th></tr></thead>
                     <tbody>$rowsHtml</tbody>
                 </table>
             </div>
@@ -709,6 +734,18 @@ private fun renderInsights(): String {
         """<div class="table-wrap"><table><thead><tr><th>Merchant</th><th>Category</th><th>Cadence</th><th style="text-align:right">Avg</th></tr></thead><tbody>$rows</tbody></table></div>"""
     }
 
+    val reimbRows = computeReimbursements(activeCurrency)
+    val reimbHtml = if (reimbRows.isEmpty()) {
+        """<div class="small muted">No team reimbursements yet.</div>"""
+    } else {
+        val rows = reimbRows.joinToString("") { b ->
+            val capText = if (b.monthlyCap > 0.0) money(b.monthlyCap, b.currency) else "—"
+            val capStyle = if (b.isOverCap) "color:var(--red);font-weight:700" else ""
+            """<tr><td><strong>${esc(b.fullName)}</strong><div class="small muted">${esc(b.user)}</div></td><td class="mono">${money(b.pendingTotal, b.currency)}</td><td class="mono" style="color:var(--indigo)">${money(b.approvedTotal, b.currency)}</td><td class="mono" style="color:var(--green)">${money(b.reimbursedTotal, b.currency)}</td><td class="mono" style="$capStyle">$capText</td></tr>"""
+        }
+        """<div class="table-wrap"><table><thead><tr><th>Member</th><th>Pending</th><th>Approved</th><th>Reimbursed</th><th>Cap</th></tr></thead><tbody>$rows</tbody></table></div>"""
+    }
+
     val curChips = curs.joinToString("") { c ->
         """<button class="chip ${if (c == activeCurrency) "active" else ""}" data-cur="$c">$c</button>"""
     }
@@ -758,6 +795,15 @@ private fun renderInsights(): String {
                 <span class="tip-icon" data-tip="Merchants billed in 2+ distinct months with similar totals (±15%)">i</span>
             </div>
             $recurringHtml
+        </div>
+        <div class="card">
+            <div class="row" style="margin-bottom:10px">
+                <div class="label">Reimbursements ($activeCurrency)</div>
+                <div class="spacer"></div>
+                <button class="btn" id="btn-export-reimb" style="padding:5px 10px;font-size:12px">Export CSV</button>
+                <button class="btn" id="btn-print-reimb" style="padding:5px 10px;font-size:12px">Print / PDF</button>
+            </div>
+            $reimbHtml
         </div>
         <div class="card">
             <div class="label" style="margin-bottom:10px">Price Comparison</div>
@@ -934,6 +980,28 @@ private fun bindReceipts() {
         pendingDuplicateFiles.clear()
         uploadFilesSequentially(copy, 0, copy.size)
     })
+    val chks = document.querySelectorAll(".ap-chk")
+    for (i in 0 until chks.length) {
+        val el = chks.item(i) as? HTMLInputElement ?: continue
+        el.addEventListener("change", {
+            val nm = el.getAttribute("data-ap-name") ?: return@addEventListener
+            if (el.checked) selectedForApproval.add(nm) else selectedForApproval.remove(nm)
+            render()
+        })
+    }
+    fun runBatchApproval(status: String) {
+        val names = selectedForApproval.toTypedArray()
+        if (names.isEmpty()) return
+        apiCall("POST", "/api/method/fi.api.set_approval_status", json("names_json" to JSON.stringify(names), "approval_status" to status))
+            .then<Unit> { _: dynamic ->
+                selectedForApproval.clear()
+                statusBanner = "Updated ${names.size} receipt(s) to $status."
+                loadAllData()
+            }.catch { err: Throwable -> errorBanner = err.message; render() }
+    }
+    document.getElementById("btn-batch-approve")?.addEventListener("click", { runBatchApproval("approved") })
+    document.getElementById("btn-batch-reimburse")?.addEventListener("click", { runBatchApproval("reimbursed") })
+    document.getElementById("btn-batch-clear")?.addEventListener("click", { selectedForApproval.clear(); render() })
     val rows = document.querySelectorAll("[data-open-id]")
     for (i in 0 until rows.length) {
         val el = rows.item(i) as? Element ?: continue
@@ -1107,6 +1175,13 @@ private fun bindInsights() {
         statusBanner = "Downloaded ERPNext Purchase Invoice bundle (${rows.size} rows)."
         render()
     })
+    document.getElementById("btn-export-reimb")?.addEventListener("click", {
+        val rows = computeReimbursements(activeCurrency)
+        downloadTextFile("fi-reimbursements-${activeCurrency.lowercase()}.csv", FiSharedAccounting.buildReimbursementCsv(rows))
+        statusBanner = "Downloaded reimbursement summary CSV."
+        render()
+    })
+    document.getElementById("btn-print-reimb")?.addEventListener("click", { window.print() })
     document.getElementById("btn-export-csv")?.addEventListener("click", {
         val header = "date,merchant,category,scope,status,currency,tax,total\n"
         val lines = receipts.joinToString("\n") { r ->
@@ -1182,6 +1257,31 @@ private fun bindSettings() {
             .then<Unit> { res: dynamic -> inviteLinkResult = res; statusBanner = "Invite created."; render() }
             .catch { err: Throwable -> errorBanner = err.message; render() }
     })
+}
+
+private fun computeReimbursements(currency: String): List<SharedUserReimbursement> {
+    val target = currency.uppercase()
+    val caps: dynamic = profile?.user_caps ?: js("{}")
+    val map = mutableMapOf<String, MutableList<dynamic>>()
+    for (r in receipts) {
+        if (((r.currency as? String) ?: "ZMW").uppercase() != target) continue
+        val owner = ((r.owner as? String) ?: "unknown").lowercase()
+        map.getOrPut(owner) { mutableListOf() }.add(r)
+    }
+    return map.map { (owner, list) ->
+        val fullName = (list.firstOrNull()?.ownerFullName as? String)?.ifBlank { owner } ?: owner
+        var pend = 0.0; var app = 0.0; var reimb = 0.0
+        for (r in list) {
+            val tot = (r.total as? Number)?.toDouble() ?: 0.0
+            when ((r.approvalStatus as? String) ?: "pending_review") {
+                "approved" -> app += tot
+                "reimbursed" -> reimb += tot
+                "pending_review" -> pend += tot
+            }
+        }
+        val cap = (caps[owner] as? Number)?.toDouble() ?: 0.0
+        SharedUserReimbursement(owner, fullName, target, pend, app, reimb, cap)
+    }.sortedByDescending { it.totalClaimed }
 }
 
 private fun existingShaSet(): Set<String> =

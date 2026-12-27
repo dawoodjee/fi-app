@@ -38,7 +38,7 @@ from pathlib import Path
 from typing import Any
 
 SERVER_NAME = "fi-receipts"
-SERVER_VERSION = "0.5.2"
+SERVER_VERSION = "0.6.0"
 SUPPORTED_PROTOCOLS = ("2025-03-26", "2024-11-05")
 DEFAULT_SITE_URL = "https://fi.bantoo.app"
 CONFIG_PATH = Path.home() / ".config" / "fi" / "config.json"
@@ -335,6 +335,30 @@ class FiFrappeClient:
         res = self._request("GET", "/api/method/fi.api.export_accounting_bundle", params=params)
         return res.get("message") or {}
 
+    def set_approval_status(self, remote_names: list[str], approval_status: str = "approved") -> dict[str, Any]:
+        body = {"names_json": json.dumps(remote_names), "approval_status": approval_status}
+        res = self._request("POST", "/api/method/fi.api.set_approval_status", body=body)
+        return res.get("message") or {}
+
+    def reimbursement_summary(
+        self,
+        from_date: str | None = None,
+        to_date: str | None = None,
+        currency: str | None = None,
+        approval_status: str | None = None,
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {}
+        if from_date:
+            params["from_date"] = from_date
+        if to_date:
+            params["to_date"] = to_date
+        if currency:
+            params["currency"] = currency
+        if approval_status:
+            params["approval_status"] = approval_status
+        res = self._request("GET", "/api/method/fi.api.reimbursement_summary", params=params)
+        return res.get("message") or {}
+
     def upload_local_file(
         self,
         file_path: Path,
@@ -591,6 +615,33 @@ TOOLS: list[dict[str, Any]] = [
             "additionalProperties": False,
         },
     },
+    {
+        "name": "fi_set_approval_status",
+        "description": "Approve, reimburse, reject, or reset one or more Fi Receipts (Admin / Accounts Manager only).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "names": {"type": "array", "items": {"type": "string"}, "description": "List of Fi Receipt names."},
+                "approval_status": {"type": "string", "enum": ["pending_review", "approved", "reimbursed", "rejected"]},
+            },
+            "required": ["names", "approval_status"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "fi_reimbursement_summary",
+        "description": "Generate per-user Pending / Approved / Reimbursed totals and spending cap status with CSV export.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "from_date": {"type": "string"},
+                "to_date": {"type": "string"},
+                "currency": {"type": "string"},
+                "approval_status": {"type": "string", "enum": ["all", "pending_review", "approved", "reimbursed", "rejected"]},
+            },
+            "additionalProperties": False,
+        },
+    },
 ]
 
 PROMPTS: list[dict[str, Any]] = [
@@ -688,6 +739,10 @@ class FiMCPServer:
                 return self._tool_promote_receipt(args)
             if name == "fi_export_accounting_bundle":
                 return self._tool_export_accounting_bundle(args)
+            if name == "fi_set_approval_status":
+                return self._tool_set_approval_status(args)
+            if name == "fi_reimbursement_summary":
+                return self._tool_reimbursement_summary(args)
             return self._error_content(f"Unknown tool: {name}")
         except FrappeBackendError as err:
             return self._error_content(str(err))
@@ -1072,6 +1127,25 @@ class FiMCPServer:
             currency=str(args["currency"]) if args.get("currency") else None,
             from_date=str(args["from_date"]) if args.get("from_date") else None,
             to_date=str(args["to_date"]) if args.get("to_date") else None,
+        )
+        return self._text_content(res)
+
+    def _tool_set_approval_status(self, args: dict[str, Any]) -> dict[str, Any]:
+        names = args.get("names") or []
+        if not isinstance(names, list) or not names:
+            return self._error_content("Provide a non-empty 'names' array.")
+        res = self.client.set_approval_status(
+            remote_names=[str(x) for x in names if x],
+            approval_status=str(args.get("approval_status") or "approved"),
+        )
+        return self._text_content(res)
+
+    def _tool_reimbursement_summary(self, args: dict[str, Any]) -> dict[str, Any]:
+        res = self.client.reimbursement_summary(
+            from_date=str(args["from_date"]) if args.get("from_date") else None,
+            to_date=str(args["to_date"]) if args.get("to_date") else None,
+            currency=str(args["currency"]) if args.get("currency") else None,
+            approval_status=str(args["approval_status"]) if args.get("approval_status") else None,
         )
         return self._text_content(res)
 

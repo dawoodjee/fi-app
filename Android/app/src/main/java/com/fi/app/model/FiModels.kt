@@ -1,5 +1,6 @@
 package com.fi.app.model
 
+import com.fi.shared.SharedApprovalStatus
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.Instant
@@ -14,8 +15,8 @@ import java.util.UUID
  * Versioning format: `0.<minor>.<x>` for releases, `0.<minor>.<x>.<y>` only for debug versions (`y > 0`), no `v` prefix.
  */
 object FiAppInfo {
-    const val MINOR = 5
-    const val IMPROVEMENT = 2
+    const val MINOR = 6
+    const val IMPROVEMENT = 0
     const val DEBUG = 0
     val VERSION: String = if (DEBUG > 0) "0.$MINOR.$IMPROVEMENT.$DEBUG" else "0.$MINOR.$IMPROVEMENT"
     const val AUTHOR_NAME = "Adam Dawoodjee"
@@ -300,6 +301,32 @@ data class CurrencyBudget(
     }
 }
 
+data class ReceiptSplit(
+    val id: String = UUID.randomUUID().toString().uppercase(Locale.ROOT),
+    val category: String,
+    val scope: ExpenseScope = ExpenseScope.BUSINESS,
+    val percentage: Double,
+    val amount: Double
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("id", id)
+        put("category", category)
+        put("scope", scope.rawValue)
+        put("percentage", percentage)
+        put("amount", amount)
+    }
+
+    companion object {
+        fun fromJson(obj: JSONObject): ReceiptSplit = ReceiptSplit(
+            id = obj.optString("id").ifBlank { UUID.randomUUID().toString().uppercase(Locale.ROOT) },
+            category = obj.optString("category", "Uncategorized"),
+            scope = ExpenseScope.fromRaw(obj.optString("scope", "business")),
+            percentage = obj.optDouble("percentage", 0.0),
+            amount = obj.optDouble("amount", 0.0)
+        )
+    }
+}
+
 data class ReceiptRecord(
     val id: String = UUID.randomUUID().toString().uppercase(Locale.ROOT),
     val documentType: DocumentType = DocumentType.RECEIPT,
@@ -321,6 +348,10 @@ data class ReceiptRecord(
     val confidenceScore: Double? = null,
     val uncertainFields: List<String> = emptyList(),
     val userCorrected: Boolean = false,
+    val approvalStatus: SharedApprovalStatus = SharedApprovalStatus.PENDING_REVIEW,
+    val approvedBy: String? = null,
+    val approvedAt: String? = null,
+    val splits: List<ReceiptSplit> = emptyList(),
     val needsUpload: Boolean = false,
     val localUpdatedAt: Long = 0L,
     val lineItems: List<LineItem> = emptyList(),
@@ -361,6 +392,10 @@ data class ReceiptRecord(
         if (confidenceScore != null) put("confidenceScore", confidenceScore)
         put("uncertainFields", JSONArray(uncertainFields))
         put("userCorrected", userCorrected)
+        put("approvalStatus", approvalStatus.rawValue)
+        if (!approvedBy.isNullOrBlank()) put("approvedBy", approvedBy)
+        if (!approvedAt.isNullOrBlank()) put("approvedAt", approvedAt)
+        put("splits", JSONArray().apply { splits.forEach { put(it.toJson()) } })
         put("needsUpload", needsUpload)
         put("localUpdatedAt", localUpdatedAt)
         put("lineItems", JSONArray().apply { lineItems.forEach { put(it.toJson()) } })
@@ -408,6 +443,12 @@ data class ReceiptRecord(
                 confidenceScore = obj.optNullableDouble("confidenceScore"),
                 uncertainFields = unc,
                 userCorrected = obj.optBoolean("userCorrected", false),
+                approvalStatus = SharedApprovalStatus.fromRaw(obj.optString("approvalStatus")),
+                approvedBy = obj.optString("approvedBy").takeIf { it.isNotBlank() && it != "null" },
+                approvedAt = obj.optString("approvedAt").takeIf { it.isNotBlank() && it != "null" },
+                splits = obj.optJSONArray("splits")?.let { arr ->
+                    (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.let(ReceiptSplit::fromJson) }
+                }.orEmpty(),
                 needsUpload = obj.optBoolean("needsUpload", false),
                 localUpdatedAt = obj.optLong("localUpdatedAt", 0L),
                 lineItems = items,

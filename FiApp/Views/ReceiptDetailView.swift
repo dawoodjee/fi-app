@@ -174,6 +174,14 @@ struct ReceiptDetailView: View {
                             .padding(.vertical, 2)
                             .background(Color.green.opacity(0.10), in: Capsule())
                     }
+                    if receipt.approvalStatus != .pendingReview || store.frappeSession?.isAdmin == true {
+                        Text(receipt.approvalStatus.displayName)
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(receipt.approvalStatus == .reimbursed ? .green : (receipt.approvalStatus == .approved ? .blue : (receipt.approvalStatus == .rejected ? .red : .secondary)))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(Color.primary.opacity(0.06), in: Capsule())
+                    }
                     if receipt.needsReview {
                         Button {
                             showEditSheet = true
@@ -357,6 +365,26 @@ struct ReceiptDetailView: View {
                 var updated = receipt
                 updated.notes = next.trimmingCharacters(in: .whitespacesAndNewlines)
                 store.recordUserAdjustment(original: receipt, updated: updated)
+            }
+            if store.frappeSession?.isAdmin == true {
+                Divider().opacity(0.5)
+                HStack(spacing: 8) {
+                    if receipt.approvalStatus != .approved && receipt.approvalStatus != .reimbursed {
+                        Button("Approve") {
+                            Task { await store.setApprovalStatus(for: [receipt.id], status: .approved) }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                    }
+                    if receipt.approvalStatus != .reimbursed {
+                        Button("Mark Reimbursed") {
+                            Task { await store.setApprovalStatus(for: [receipt.id], status: .reimbursed) }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                    Spacer()
+                }
             }
         }
         .padding(16)

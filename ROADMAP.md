@@ -15,13 +15,10 @@
 - **`0.4.0`** — Removed redundant second splash screen; duplicate-receipt detection (`SHA-256` + merchant/date/total ±1%) on backend, Apple, Android & Web; budget pace warnings & recurring bill detection across all clients + MCP; multi-page scan review/reorder/stitching on Apple & Android; inline pure-Kotlin QR code SVG + drag-and-drop batch upload on `/manage`.
 - **`0.5.0`** — **Kotlin Multiplatform** shared core (`SharedKotlin/`) powering both Android and Web (`kotlin("multiplatform")`), offline-first `/manage` Web app with **Service Worker + IndexedDB** upload queue, and **ERPNext / Frappe accounting promotion** (`Purchase Invoice` / `Expense Claim` + ERPNext-ready CSV export bundles) across Frappe, MCP, Web, Apple, and Android.
 - **`0.5.1`** — Inline click-to-edit UX with subtle editable cues across Apple, Android & Web; **free & open source · bring your own AI** messaging; default multi-tenant `fi.bantoo.app` with self-hosted toggle in Settings; Admin-configurable external **ERPNext site connection & remote promotion**.
+- **`0.5.2`** — Seamless faint dotted-underline inline editing across Apple, Android & Web (zero box chrome, smooth transition).
+- **`0.6.0`** — Team approval workflow (`Pending Review → Approved → Reimbursed`) with Admin batch actions, receipt splits & per-user monthly spending caps, reimbursement summary export (CSV & Print/PDF), auto-verify on manual edits, and MCP tools `fi_set_approval_status` & `fi_reimbursement_summary`.
 
 ## Planned Iterations
-
-### `0.6.0` — Team Workflows, Approvals & Audit Trail
-- Lightweight approval flow (`Pending Review → Approved → Reimbursed`) with `Accounts Manager` / `System Manager` batch actions on iPad, Android, and Web.
-- Split receipts across multiple categories / cost centers / Business vs Personal percentages.
-- Per-user spending caps & reimbursement summary export (PDF + CSV).
 
 ### `0.7.0` — Smart On-Device AI & Tax Compliance
 - Optional downloadable tiny quantized parser (`PP-OCR` + 0.5B–1B local model) for completely offline arbitrary-layout invoice parsing.

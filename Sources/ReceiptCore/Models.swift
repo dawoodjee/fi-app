@@ -3,8 +3,8 @@ import Foundation
 /// Canonical release metadata shared across Apple apps and documentation.
 /// Versioning format: `0.<minor>.<x>` for releases, `0.<minor>.<x>.<y>` only for debug versions (`y > 0`), no `v` prefix.
 public enum FiAppInfo {
-    public static let minor = 5
-    public static let improvement = 2
+    public static let minor = 6
+    public static let improvement = 0
     public static let debug = 0
     public static let version: String = debug > 0 ? "0.\(minor).\(improvement).\(debug)" : "0.\(minor).\(improvement)"
     public static let marketingVersion = "0.\(minor).\(improvement)"
@@ -301,6 +301,42 @@ public struct CurrencyBudget: Codable, Hashable, Sendable {
     }
 }
 
+/// Approval workflow state for team receipts.
+public enum ApprovalStatus: String, Codable, CaseIterable, Identifiable, Sendable {
+    case pendingReview = "pending_review"
+    case approved
+    case reimbursed
+    case rejected
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .pendingReview: "Pending"
+        case .approved: "Approved"
+        case .reimbursed: "Reimbursed"
+        case .rejected: "Rejected"
+        }
+    }
+}
+
+/// Optional split allocation of a receipt across categories / Business vs Personal percentages.
+public struct ReceiptSplit: Identifiable, Codable, Hashable, Sendable {
+    public var id: UUID
+    public var category: String
+    public var scope: ExpenseScope
+    public var percentage: Double
+    public var amount: Double
+
+    public init(id: UUID = UUID(), category: String, scope: ExpenseScope = .business, percentage: Double, amount: Double) {
+        self.id = id
+        self.category = category
+        self.scope = scope
+        self.percentage = percentage
+        self.amount = amount
+    }
+}
+
 /// Core receipt/invoice record shared across Apple, Android (pure Kotlin mirror),
 /// desktop MCP tooling, and the Frappe backend.
 public struct ReceiptRecord: Identifiable, Codable, Hashable, Sendable {
@@ -324,6 +360,10 @@ public struct ReceiptRecord: Identifiable, Codable, Hashable, Sendable {
     public var confidenceScore: Double?
     public var uncertainFields: [String]
     public var userCorrected: Bool
+    public var approvalStatus: ApprovalStatus
+    public var approvedBy: String?
+    public var approvedAt: Date?
+    public var splits: [ReceiptSplit]
     public var needsUpload: Bool
     public var localUpdatedAt: Date?
     public var lineItems: [LineItem]
@@ -352,6 +392,10 @@ public struct ReceiptRecord: Identifiable, Codable, Hashable, Sendable {
         confidenceScore: Double? = nil,
         uncertainFields: [String] = [],
         userCorrected: Bool = false,
+        approvalStatus: ApprovalStatus = .pendingReview,
+        approvedBy: String? = nil,
+        approvedAt: Date? = nil,
+        splits: [ReceiptSplit] = [],
         needsUpload: Bool = false,
         localUpdatedAt: Date? = nil,
         lineItems: [LineItem] = [],
@@ -379,6 +423,10 @@ public struct ReceiptRecord: Identifiable, Codable, Hashable, Sendable {
         self.confidenceScore = confidenceScore
         self.uncertainFields = uncertainFields
         self.userCorrected = userCorrected
+        self.approvalStatus = approvalStatus
+        self.approvedBy = approvedBy
+        self.approvedAt = approvedAt
+        self.splits = splits
         self.needsUpload = needsUpload
         self.localUpdatedAt = localUpdatedAt
         self.lineItems = lineItems
@@ -409,6 +457,10 @@ public struct ReceiptRecord: Identifiable, Codable, Hashable, Sendable {
         self.confidenceScore = try c.decodeIfPresent(Double.self, forKey: .confidenceScore)
         self.uncertainFields = try c.decodeIfPresent([String].self, forKey: .uncertainFields) ?? []
         self.userCorrected = try c.decodeIfPresent(Bool.self, forKey: .userCorrected) ?? false
+        self.approvalStatus = try c.decodeIfPresent(ApprovalStatus.self, forKey: .approvalStatus) ?? .pendingReview
+        self.approvedBy = try c.decodeIfPresent(String.self, forKey: .approvedBy)
+        self.approvedAt = try c.decodeIfPresent(Date.self, forKey: .approvedAt)
+        self.splits = try c.decodeIfPresent([ReceiptSplit].self, forKey: .splits) ?? []
         self.needsUpload = try c.decodeIfPresent(Bool.self, forKey: .needsUpload) ?? false
         self.localUpdatedAt = try c.decodeIfPresent(Date.self, forKey: .localUpdatedAt)
         self.lineItems = try c.decodeIfPresent([LineItem].self, forKey: .lineItems) ?? []

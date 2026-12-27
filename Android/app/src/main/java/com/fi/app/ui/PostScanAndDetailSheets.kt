@@ -426,6 +426,17 @@ fun ReceiptDetailPane(
                                 Text("Handwritten", style = MaterialTheme.typography.labelSmall, color = FiPalette.indigo, modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp))
                             }
                         }
+                        if (receipt.approvalStatus != com.fi.shared.SharedApprovalStatus.PENDING_REVIEW || store.activeSession?.isAdmin == true) {
+                            val apColor = when (receipt.approvalStatus) {
+                                com.fi.shared.SharedApprovalStatus.REIMBURSED -> FiPalette.green
+                                com.fi.shared.SharedApprovalStatus.APPROVED -> FiPalette.indigo
+                                com.fi.shared.SharedApprovalStatus.REJECTED -> FiPalette.red
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                            Surface(shape = RoundedCornerShape(50), color = apColor.copy(alpha = 0.12f)) {
+                                Text(receipt.approvalStatus.displayName, style = MaterialTheme.typography.labelSmall, color = apColor, modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp))
+                            }
+                        }
                     }
                     Text(FiDates.mediumDisplay(receipt.transactionDate), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
@@ -538,6 +549,21 @@ fun ReceiptDetailPane(
                 placeholder = "Add note",
                 onCommit = { next -> store.recordUserAdjustment(receipt, receipt.copy(notes = next.trim())) }
             )
+            if (store.activeSession?.isAdmin == true) {
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (receipt.approvalStatus != com.fi.shared.SharedApprovalStatus.APPROVED && receipt.approvalStatus != com.fi.shared.SharedApprovalStatus.REIMBURSED) {
+                        Button(onClick = { store.setApprovalStatus(listOf(receipt.id), com.fi.shared.SharedApprovalStatus.APPROVED) }) {
+                            Text("Approve", fontSize = 12.sp)
+                        }
+                    }
+                    if (receipt.approvalStatus != com.fi.shared.SharedApprovalStatus.REIMBURSED) {
+                        OutlinedButton(onClick = { store.setApprovalStatus(listOf(receipt.id), com.fi.shared.SharedApprovalStatus.REIMBURSED) }) {
+                            Text("Mark Reimbursed", fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
         }
 
         // Line items with Price Comparison badges + tap-to-edit & + Add

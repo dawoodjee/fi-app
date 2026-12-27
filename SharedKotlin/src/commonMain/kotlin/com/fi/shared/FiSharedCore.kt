@@ -8,8 +8,8 @@ import kotlin.math.round
  * Zero platform-specific dependencies (`java.time`, `org.json`, DOM, etc.).
  */
 object FiSharedInfo {
-    const val MINOR = 5
-    const val IMPROVEMENT = 2
+    const val MINOR = 6
+    const val IMPROVEMENT = 0
     const val DEBUG = 0
     val VERSION: String = if (DEBUG > 0) "0.$MINOR.$IMPROVEMENT.$DEBUG" else "0.$MINOR.$IMPROVEMENT"
     const val AUTHOR_NAME = "Adam Dawoodjee"
@@ -286,4 +286,58 @@ object FiSharedAccounting {
         if (s.contains(',') || s.contains('"') || s.contains('\n') || s.contains('\r')) {
             "\"${s.replace("\"", "\"\"")}\""
         } else s
+
+    fun buildReimbursementCsv(rows: List<SharedUserReimbursement>): String {
+        val sb = StringBuilder("user,full_name,currency,pending_total,approved_total,reimbursed_total,monthly_cap,over_cap\n")
+        for (r in rows) {
+            val fields = listOf(
+                r.user,
+                r.fullName,
+                r.currency,
+                format2(r.pendingTotal),
+                format2(r.approvedTotal),
+                format2(r.reimbursedTotal),
+                if (r.monthlyCap > 0.0) format2(r.monthlyCap) else "",
+                if (r.isOverCap) "yes" else "no"
+            )
+            sb.append(fields.joinToString(",") { escCsv(it) }).append('\n')
+        }
+        return sb.toString()
+    }
+}
+
+enum class SharedApprovalStatus(val rawValue: String, val displayName: String) {
+    PENDING_REVIEW("pending_review", "Pending"),
+    APPROVED("approved", "Approved"),
+    REIMBURSED("reimbursed", "Reimbursed"),
+    REJECTED("rejected", "Rejected");
+
+    companion object {
+        fun fromRaw(raw: String?): SharedApprovalStatus = when (raw?.trim()?.lowercase()) {
+            "approved" -> APPROVED
+            "reimbursed" -> REIMBURSED
+            "rejected" -> REJECTED
+            else -> PENDING_REVIEW
+        }
+    }
+}
+
+data class SharedReceiptSplit(
+    val category: String,
+    val scope: String,
+    val percentage: Double,
+    val amount: Double
+)
+
+data class SharedUserReimbursement(
+    val user: String,
+    val fullName: String,
+    val currency: String,
+    val pendingTotal: Double,
+    val approvedTotal: Double,
+    val reimbursedTotal: Double,
+    val monthlyCap: Double = 0.0
+) {
+    val totalClaimed: Double get() = pendingTotal + approvedTotal + reimbursedTotal
+    val isOverCap: Boolean get() = monthlyCap > 0.0 && totalClaimed > monthlyCap
 }

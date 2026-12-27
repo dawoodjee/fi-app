@@ -249,6 +249,14 @@ object FiFrappeClient {
         })
     }
 
+    suspend fun setApprovalStatus(session: FrappeSession, remoteNames: List<String>, status: String) = withContext(Dispatchers.IO) {
+        if (remoteNames.isEmpty()) return@withContext
+        requestJson("POST", "${session.siteURL}/api/method/fi.api.set_approval_status", session.authorizationHeader, JSONObject().apply {
+            put("names_json", JSONArray(remoteNames).toString())
+            put("approval_status", status)
+        })
+    }
+
     suspend fun promoteReceipt(session: FrappeSession, remoteName: String, targetDoctype: String = "Purchase Invoice"): JSONObject =
         withContext(Dispatchers.IO) {
             val res = requestJson(

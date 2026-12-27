@@ -449,6 +449,11 @@ public final class ReceiptStore {
         var copy = updated
         copy.userCorrected = true
         copy.uncertainFields = []
+        if !copy.merchant.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           (copy.total ?? 0) > 0,
+           (copy.status == .captured || copy.status == .readyForAI) {
+            copy.status = .extracted
+        }
         copy.needsUpload = true
         copy.localUpdatedAt = Date()
         lastUsedScope = copy.scope
@@ -696,6 +701,29 @@ public final class ReceiptStore {
         )
         upsertSession(updated)
         lastUsedScope = updated.defaultScope
+    }
+
+    public func setApprovalStatus(for receiptIDs: [UUID], status: ApprovalStatus) async {
+        let now = Date()
+        let actor = frappeSession?.user
+        var remoteNames: [String] = []
+        for idx in receipts.indices where receiptIDs.contains(receipts[idx].id) {
+            receipts[idx].approvalStatus = status
+            if status == .approved || status == .reimbursed {
+                receipts[idx].approvedBy = actor
+                receipts[idx].approvedAt = now
+            } else if status == .pendingReview {
+                receipts[idx].approvedBy = nil
+                receipts[idx].approvedAt = nil
+            }
+            if let remote = receipts[idx].frappeSync.remoteName, !remote.isEmpty {
+                remoteNames.append(remote)
+            }
+        }
+        persistReceipts()
+        if let session = frappeSession, !remoteNames.isEmpty {
+            try? await FrappeClient(session: session, deviceName: Self.deviceLabel).setApprovalStatus(remoteNames: remoteNames, status: status)
+        }
     }
 
     public func testERPNextConnection() async throws -> (url: String, user: String) {

@@ -31,6 +31,7 @@ public struct FrappeSession: Codable, Hashable, Sendable, Identifiable {
     public var categories: [String]
     public var budgets: [String: CurrencyBudget]
     public var vendorRules: [VendorRule]
+    public var userCaps: [String: Double]
 
     public var id: String { accountID }
 
@@ -75,7 +76,8 @@ public struct FrappeSession: Codable, Hashable, Sendable, Identifiable {
         hasERPNextCredentials: Bool = false,
         categories: [String] = ReceiptCategories.all,
         budgets: [String: CurrencyBudget] = [:],
-        vendorRules: [VendorRule] = []
+        vendorRules: [VendorRule] = [],
+        userCaps: [String: Double] = [:]
     ) {
         self.siteURL = FrappeClient.normalizeSiteURL(siteURL)
         self.user = user
@@ -102,6 +104,7 @@ public struct FrappeSession: Codable, Hashable, Sendable, Identifiable {
         self.categories = categories.isEmpty ? ReceiptCategories.all : categories
         self.budgets = budgets
         self.vendorRules = vendorRules
+        self.userCaps = userCaps
     }
 
     public init(from decoder: Decoder) throws {
@@ -135,6 +138,7 @@ public struct FrappeSession: Codable, Hashable, Sendable, Identifiable {
         self.categories = decodedCats.isEmpty ? ReceiptCategories.all : decodedCats
         self.budgets = try c.decodeIfPresent([String: CurrencyBudget].self, forKey: .budgets) ?? [:]
         self.vendorRules = try c.decodeIfPresent([VendorRule].self, forKey: .vendorRules) ?? []
+        self.userCaps = try c.decodeIfPresent([String: Double].self, forKey: .userCaps) ?? [:]
     }
 
     public var authorizationHeader: String {
@@ -580,6 +584,21 @@ public struct FrappeClient: ReceiptSyncClient, Sendable {
         return (env.message.erpnext_url ?? session.erpnextURL, env.message.user ?? "")
     }
 
+    public func setApprovalStatus(remoteNames: [String], status: ApprovalStatus) async throws {
+        guard !remoteNames.isEmpty else { return }
+        let namesData = try JSONEncoder().encode(remoteNames)
+        let namesJSON = String(data: namesData, encoding: .utf8) ?? "[]"
+        _ = try await Self.performJSONRequest(
+            urlString: "\(session.siteURL)/api/method/fi.api.set_approval_status",
+            method: "POST",
+            authHeader: session.authorizationHeader,
+            jsonObject: [
+                "names_json": namesJSON,
+                "approval_status": status.rawValue
+            ]
+        )
+    }
+
     public func deleteRemoteReceipt(remoteName: String) async throws {
         _ = try await Self.performJSONRequest(
             urlString: "\(session.siteURL)/api/method/fi.api.delete_receipt",
@@ -661,6 +680,7 @@ public struct FrappeClient: ReceiptSyncClient, Sendable {
         let categories: [String]?
         let budgets: [String: CurrencyBudget]?
         let vendor_rules: [VendorRule]?
+        let user_caps: [String: Double]?
 
         func toSession(fallbackSite: String, fallbackAPIKey: String, fallbackAPISecret: String) -> FrappeSession {
             let resolvedRoles = roles ?? []
@@ -693,7 +713,8 @@ public struct FrappeClient: ReceiptSyncClient, Sendable {
                 hasERPNextCredentials: has_erpnext_credentials ?? false,
                 categories: (categories?.isEmpty == false) ? categories! : ReceiptCategories.all,
                 budgets: budgets ?? [:],
-                vendorRules: vendor_rules ?? []
+                vendorRules: vendor_rules ?? [],
+                userCaps: user_caps ?? [:]
             )
         }
     }

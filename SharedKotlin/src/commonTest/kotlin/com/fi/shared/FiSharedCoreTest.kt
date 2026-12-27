@@ -45,5 +45,11 @@ class FiSharedCoreTest {
 
         val svg = QrSvg.encodeToSvg("fi://link?site=https%3A%2F%2Ffi.bantoo.app&code=abc123456789012345678901")
         assertTrue(svg.startsWith("<svg") && svg.contains("path d=\"M"))
+
+        val reimb = SharedUserReimbursement("ada@co.com", "Ada", "ZMW", 100.0, 500.0, 200.0, monthlyCap = 600.0)
+        assertTrue(reimb.isOverCap)
+        val reimbCsv = FiSharedAccounting.buildReimbursementCsv(listOf(reimb))
+        assertTrue(reimbCsv.contains("ada@co.com"))
+        assertTrue(reimbCsv.contains(",yes"))
     }
 }

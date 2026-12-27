@@ -357,7 +357,10 @@ class FiStore(private val context: Context) {
     }
 
     fun recordUserAdjustment(original: ReceiptRecord, updated: ReceiptRecord) {
+        val autoVerify = updated.merchant.isNotBlank() && (updated.total ?: 0.0) > 0.0 &&
+            (updated.status == ReceiptStatus.CAPTURED || updated.status == ReceiptStatus.READY_FOR_AI)
         val copy = updated.copy(
+            status = if (autoVerify) ReceiptStatus.EXTRACTED else updated.status,
             userCorrected = true,
             uncertainFields = emptyList(),
             needsUpload = true,
@@ -553,6 +556,28 @@ class FiStore(private val context: Context) {
     suspend fun testERPNextConnection(): Pair<String, String> {
         val session = activeSession ?: throw FiApiException(401, "Sign in first.")
         return FiFrappeClient.testERPNextConnection(session)
+    }
+
+    fun setApprovalStatus(receiptIds: List<String>, status: com.fi.shared.SharedApprovalStatus) {
+        val actor = activeSession?.user
+        val remoteNames = mutableListOf<String>()
+        receipts = receipts.map { r ->
+            if (r.id !in receiptIds) r
+            else {
+                r.frappeSync.remoteName?.takeIf { it.isNotBlank() }?.let { remoteNames.add(it) }
+                r.copy(
+                    approvalStatus = status,
+                    approvedBy = if (status == com.fi.shared.SharedApprovalStatus.APPROVED || status == com.fi.shared.SharedApprovalStatus.REIMBURSED) actor else null
+                )
+            }
+        }
+        persistReceipts()
+        val session = activeSession
+        if (session != null && remoteNames.isNotEmpty()) {
+            scope.launch {
+                runCatching { FiFrappeClient.setApprovalStatus(session, remoteNames, status.rawValue) }
+            }
+        }
     }
 
     suspend fun createTeamInvite(email: String, fullName: String, role: String): TeamInviteLink {

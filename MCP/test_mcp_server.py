@@ -102,6 +102,9 @@ class _MockFrappeHandler(BaseHTTPRequestHandler):
         if self.path.startswith("/api/method/fi.api.export_accounting_bundle"):
             self._send(200, {"message": {"targetDoctype": "Purchase Invoice", "count": len(self.store), "csv": "fi_receipt,supplier,posting_date\nFI-1,Blue Bottle,2026-12-21\n"}})
             return
+        if self.path.startswith("/api/method/fi.api.reimbursement_summary"):
+            self._send(200, {"message": {"rows": [{"user": "adam@bantoo.app", "currency": "USD", "approvedTotal": 18.4, "pendingTotal": 0.0, "reimbursedTotal": 0.0, "isOverCap": False}], "csv": "user,full_name,currency\nadam@bantoo.app,Adam,USD\n"}})
+            return
         self._send(404, {"message": "Not found"})
 
     def do_POST(self) -> None:
@@ -149,6 +152,10 @@ class _MockFrappeHandler(BaseHTTPRequestHandler):
             name = body.get("name")
             target = body.get("target_doctype") or "Purchase Invoice"
             self._send(200, {"message": {"promoted": False, "erpnext_installed": False, "targetDoctype": target, "csv": f"fi_receipt,supplier\n{name},Blue Bottle\n"}})
+            return
+
+        if self.path.startswith("/api/method/fi.api.set_approval_status"):
+            self._send(200, {"message": {"updated": 1, "approvalStatus": body.get("approval_status") or "approved"}})
             return
 
         self._send(404, {"message": "Not found"})
@@ -288,12 +295,14 @@ class FiMCPServerTests(unittest.TestCase):
         # 1. initialize
         self.assertEqual(responses[0]["result"]["serverInfo"]["name"], "fi-receipts")
 
-        # 2. tools/list has all 10 tools
+        # 2. tools/list has all 12 tools
         tool_names = [t["name"] for t in responses[1]["result"]["tools"]]
-        self.assertEqual(len(tool_names), 10)
+        self.assertEqual(len(tool_names), 12)
         self.assertIn("fi_price_comparison", tool_names)
         self.assertIn("fi_promote_receipt", tool_names)
         self.assertIn("fi_export_accounting_bundle", tool_names)
+        self.assertIn("fi_set_approval_status", tool_names)
+        self.assertIn("fi_reimbursement_summary", tool_names)
 
         # 3. fi_status authenticated via username/password login exchange
         status_obj = json.loads(responses[2]["result"]["content"][0]["text"])
@@ -437,6 +446,19 @@ class FiMCPServerTests(unittest.TestCase):
         self.assertIn("csv", promoted)
         bundle = json.loads(responses[2]["result"]["content"][0]["text"])
         self.assertIn("fi_receipt,supplier", bundle["csv"])
+
+    def test_approvals_and_reimbursement_summary(self) -> None:
+        responses = self._run_rpc(
+            [
+                {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05"}},
+                {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "fi_set_approval_status", "arguments": {"names": ["FI-RCPT-2026-00001"], "approval_status": "approved"}}},
+                {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "fi_reimbursement_summary", "arguments": {"currency": "USD"}}},
+            ]
+        )
+        ap = json.loads(responses[1]["result"]["content"][0]["text"])
+        self.assertEqual(ap["approvalStatus"], "approved")
+        reimb = json.loads(responses[2]["result"]["content"][0]["text"])
+        self.assertEqual(reimb["rows"][0]["approvedTotal"], 18.4)
 
 
 if __name__ == "__main__":
