@@ -9,7 +9,7 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "com.fi.app"
+        applicationId = "com.dawoodjee.fi"
         minSdk = 28
         targetSdk = 35
         versionCode = 8000

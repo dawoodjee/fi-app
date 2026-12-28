@@ -253,9 +253,9 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 0.8.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.fi.app;
-				"PRODUCT_BUNDLE_IDENTIFIER[sdk=iphoneos*]" = "com.dawoodjee-fi.app";
-				"PRODUCT_BUNDLE_IDENTIFIER[sdk=macosx*]" = "com.dawoodjee-fi.app";
+				PRODUCT_BUNDLE_IDENTIFIER = com.dawoodjee.fi;
+				"PRODUCT_BUNDLE_IDENTIFIER[sdk=iphoneos*]" = com.dawoodjee.fi;
+				"PRODUCT_BUNDLE_IDENTIFIER[sdk=macosx*]" = com.dawoodjee.fi;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = auto;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx";
@@ -291,9 +291,9 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 0.8.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.fi.app;
-				"PRODUCT_BUNDLE_IDENTIFIER[sdk=iphoneos*]" = "com.dawoodjee-fi.app";
-				"PRODUCT_BUNDLE_IDENTIFIER[sdk=macosx*]" = "com.dawoodjee-fi.app";
+				PRODUCT_BUNDLE_IDENTIFIER = com.dawoodjee.fi;
+				"PRODUCT_BUNDLE_IDENTIFIER[sdk=iphoneos*]" = com.dawoodjee.fi;
+				"PRODUCT_BUNDLE_IDENTIFIER[sdk=macosx*]" = com.dawoodjee.fi;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = auto;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx";

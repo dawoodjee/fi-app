@@ -19,6 +19,6 @@ fi
 for serial in $DEVICES; do
   echo "Installing $APK to $serial..."
   "$ADB" -s "$serial" install -r "$APK"
-  "$ADB" -s "$serial" shell am start -n com.fi.app/.MainActivity >/dev/null
+  "$ADB" -s "$serial" shell am start -n com.dawoodjee.fi/com.fi.app.MainActivity >/dev/null
 done
 echo "Done."
