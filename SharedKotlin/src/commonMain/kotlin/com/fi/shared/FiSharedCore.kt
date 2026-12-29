@@ -15,7 +15,7 @@ data class WhatsNewEntry(
 
 object FiSharedInfo {
     const val MINOR = 8
-    const val IMPROVEMENT = 0
+    const val IMPROVEMENT = 1
     const val DEBUG = 0
     val VERSION: String = if (DEBUG > 0) "0.$MINOR.$IMPROVEMENT.$DEBUG" else "0.$MINOR.$IMPROVEMENT"
     const val AUTHOR_NAME = "Adam Dawoodjee"
@@ -25,6 +25,16 @@ object FiSharedInfo {
     const val LANDING_URL = "/"
 
     val whatsNew: List<WhatsNewEntry> = listOf(
+        WhatsNewEntry(
+            version = "0.8.1",
+            title = "Dark Mode, Guards & Bundle ID",
+            items = listOf(
+                "Full light & dark mode parity on Web, landing page, Apple & Android",
+                "Global crash guard & malformed-input protection across all layers",
+                "Tooltips and tighter copy across Local AI, Review & Splits",
+                "Standardized bundle ID to com.dawoodjee.fi"
+            )
+        ),
         WhatsNewEntry(
             version = "0.8.0",
             title = "On-Device AI, Review & Splits",

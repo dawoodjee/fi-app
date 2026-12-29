@@ -22,6 +22,7 @@
 - **`0.7.2`** — Final UX & docs cleanup: updated landing page (`fi.bantoo.app`) with Local AI & Team Approvals cards, refreshed `README.md` & `ROADMAP.md`, Python syntax audit, and full regression verification across all targets.
 - **`0.7.3`** — Responsive Refresh with live spinner & status feedback across Apple & Android, auto-verified complete scans + clearer **`Needs review`** status label, minimal home-screen **Update available** badge (`↑ <version>`) powered by `/api/method/fi.api.ping`, and tappable **About → What's New** modal on Apple, Android & Web.
 - **`0.8.0`** — **On-device tiny LLM model manager** (`SmolLM2 360M`, `Qwen 2.5 0.5B`, `Llama 3.2 1B` GGUF download/delete), **direct in-app Android APK update** (`FiApkUpdater` + `FileProvider` + GitHub Release APK asset), **1-tap Needs Review queue mode** across Apple/Android/Web, **Share-to-Fi PDF & image import** (`ACTION_SEND` + `PdfRenderer` / `PDFKit`), **Receipt Split editor** (`splits_json`), **Vendor autocomplete & merge** (`fi.api.merge_vendors`), and **Pre-scan blur & glare guard**.
+- **`0.8.1`** — Standardized bundle ID (`com.dawoodjee.fi`), global crash guards & defensive malformed-input handling/tests across all layers, full light & dark mode parity (Web, landing page, Apple, Android), tooltips, and tighter copy.
 
 ## Later (`0.9+`)
 - **Bank & Mobile Money Auto-Reconciliation** — Import Airtel Money / MTN MoMo / bank CSV statements and auto-match against scanned receipts (flagging unmatched transactions).

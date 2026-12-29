@@ -17,7 +17,7 @@ public struct WhatsNewEntry: Identifiable, Sendable {
 
 public enum FiAppInfo {
     public static let minor = 8
-    public static let improvement = 0
+    public static let improvement = 1
     public static let debug = 0
     public static let version: String = debug > 0 ? "0.\(minor).\(improvement).\(debug)" : "0.\(minor).\(improvement)"
     public static let marketingVersion = "0.\(minor).\(improvement)"
@@ -29,6 +29,16 @@ public enum FiAppInfo {
     public static let webURL = URL(string: "https://fi.bantoo.app")!
 
     public static let whatsNew: [WhatsNewEntry] = [
+        WhatsNewEntry(
+            version: "0.8.1",
+            title: "Dark Mode, Guards & Bundle ID",
+            items: [
+                "Full light & dark mode parity on Web, landing page, Apple & Android",
+                "Global crash guard & malformed-input protection across all layers",
+                "Tooltips and tighter copy across Local AI, Review & Splits",
+                "Standardized bundle ID to com.dawoodjee.fi"
+            ]
+        ),
         WhatsNewEntry(
             version: "0.8.0",
             title: "On-Device AI, Review & Splits",
