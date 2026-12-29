@@ -364,6 +364,9 @@ class FiStore(private val context: Context) {
                 isHandwritten = record.isHandwritten,
                 qualityWarning = prep.qualityWarning
             )
+        } catch (t: Throwable) {
+            lastSyncError = "Could not process image: ${t.message ?: t.javaClass.simpleName}"
+            null
         } finally {
             isProcessingCapture = false
         }
@@ -831,12 +834,19 @@ class FiStore(private val context: Context) {
     }
 
     private fun persistReceipts() {
-        val arr = JSONArray()
-        receipts.forEach { arr.put(it.toJsonObject()) }
-        val file = receiptsFile(activeAccountID)
-        val tmp = File(file.parentFile, "${file.name}.tmp")
-        tmp.writeText(arr.toString())
-        tmp.renameTo(file)
+        runCatching {
+            val arr = JSONArray()
+            receipts.forEach { arr.put(it.toJsonObject()) }
+            val file = receiptsFile(activeAccountID)
+            val tmp = File(file.parentFile, "${file.name}.tmp")
+            tmp.writeText(arr.toString())
+            if (!tmp.renameTo(file)) {
+                tmp.copyTo(file, overwrite = true)
+                tmp.delete()
+            }
+        }.onFailure { err ->
+            lastSyncError = "Could not save locally: ${err.message ?: "storage error"}"
+        }
     }
 
     private fun loadReceiptsForAccount(accountID: String?): List<ReceiptRecord> {
@@ -851,12 +861,16 @@ class FiStore(private val context: Context) {
     }
 
     private fun persistSessions() {
-        val arr = JSONArray()
-        savedSessions.forEach { arr.put(it.toJsonObject()) }
-        prefs.edit()
-            .putString("sessions_v3", arr.toString())
-            .putString("active_account_v3", activeAccountID)
-            .apply()
+        runCatching {
+            val arr = JSONArray()
+            savedSessions.forEach { arr.put(it.toJsonObject()) }
+            prefs.edit()
+                .putString("sessions_v3", arr.toString())
+                .putString("active_account_v3", activeAccountID)
+                .apply()
+        }.onFailure { err ->
+            lastSyncError = "Could not save account state: ${err.message ?: "storage error"}"
+        }
     }
 
     private fun loadSessionsAndReceipts() {

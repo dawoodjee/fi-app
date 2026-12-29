@@ -16,6 +16,7 @@ import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.LocalDate
@@ -141,5 +142,15 @@ class FiCoreTest {
         assertEquals(1, bills.size)
         assertEquals("FiberNet", bills.first().merchant)
         assertEquals(2, bills.first().occurrences)
+    }
+
+    @Test
+    fun defensiveMalformedInputs() {
+        assertNull(com.fi.app.sync.FiFrappeClient.parseDeviceLinkPayload(""))
+        assertNull(com.fi.app.sync.FiFrappeClient.parseDeviceLinkPayload("{broken-json"))
+        assertNull(com.fi.app.sync.FiFrappeClient.parseDeviceLinkPayload("tiny"))
+        val parsed = FiQuickParser.parse(emptyList(), "ZMW")
+        assertNull(parsed.total)
+        assertTrue(com.fi.shared.FiSharedAnalytics.suggestVendors("xyz", emptyList()).isEmpty())
     }
 }

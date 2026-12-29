@@ -450,4 +450,15 @@ struct ReceiptCoreTests {
         #expect(!FiAppInfo.whatsNew.isEmpty)
         #expect(ReceiptAnalytics.suggestVendors(query: "lup", merchants: ["Lupharm Pharmacy", "Bread Cafe", "lupharm pharmacy"]) == ["Lupharm Pharmacy"])
     }
+
+    @Test("Defensive handling for malformed QR, empty OCR and invalid inputs")
+    func defensiveMalformedInputs() {
+        #expect(FrappeClient.parseDeviceLinkPayload("", fallbackSiteURL: "https://fi.bantoo.app") == nil)
+        #expect(FrappeClient.parseDeviceLinkPayload("{not-valid-json", fallbackSiteURL: "https://fi.bantoo.app") == nil)
+        #expect(FrappeClient.parseDeviceLinkPayload("short", fallbackSiteURL: "https://fi.bantoo.app") == nil)
+        let parsed = ReceiptQuickParser.parse(boxes: [], fallbackCurrency: "ZMW")
+        #expect(parsed.total == nil)
+        #expect(TaxCountryPreset.zm.extractTaxId(from: "") == nil)
+        #expect(ReceiptAnalytics.suggestVendors(query: "xyz", merchants: []) == [])
+    }
 }

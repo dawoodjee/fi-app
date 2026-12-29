@@ -350,6 +350,10 @@ public final class ReceiptStore {
         note: String = "",
         allowDuplicate: Bool = false
     ) async -> QuickCaptureResult? {
+        guard !rawData.isEmpty, rawData.count <= 40 * 1024 * 1024 else {
+            lastSyncError = "File is empty or too large to scan."
+            return nil
+        }
         isProcessingQuickCapture = true
         defer { isProcessingQuickCapture = false }
 
@@ -1113,8 +1117,11 @@ public final class ReceiptStore {
         let clean = receipts.filter { !SampleData.isSample($0.id) }
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
-        if let data = try? encoder.encode(clean) {
-            try? data.write(to: Self.receiptsFileURL(for: activeAccountID), options: .atomic)
+        do {
+            let data = try encoder.encode(clean)
+            try data.write(to: Self.receiptsFileURL(for: activeAccountID), options: .atomic)
+        } catch {
+            lastSyncError = "Could not save locally: \(error.localizedDescription)"
         }
     }
 

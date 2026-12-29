@@ -80,6 +80,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.fi.app.core.FiAnalytics
+import com.fi.app.core.FiCrashGuard
 import com.fi.app.core.PhotoPriceMatch
 import com.fi.app.core.ReportPeriod
 import com.fi.app.model.ExpenseScope
@@ -121,6 +122,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        FiCrashGuard.install(applicationContext)
         enableEdgeToEdge()
         handleShareIntent(intent)
         val store = FiStore(applicationContext)
@@ -142,20 +144,22 @@ class MainActivity : ComponentActivity() {
 
     private fun handleShareIntent(intent: Intent?) {
         if (intent == null) return
-        val uris = mutableListOf<Uri>()
-        when (intent.action) {
-            Intent.ACTION_SEND -> {
-                @Suppress("DEPRECATION")
-                val u = intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
-                if (u != null) uris.add(u)
+        runCatching {
+            val uris = mutableListOf<Uri>()
+            when (intent.action) {
+                Intent.ACTION_SEND -> {
+                    @Suppress("DEPRECATION")
+                    val u = intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
+                    if (u != null) uris.add(u)
+                }
+                Intent.ACTION_SEND_MULTIPLE -> {
+                    @Suppress("DEPRECATION")
+                    val list = intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)
+                    if (list != null) uris.addAll(list)
+                }
             }
-            Intent.ACTION_SEND_MULTIPLE -> {
-                @Suppress("DEPRECATION")
-                val list = intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)
-                if (list != null) uris.addAll(list)
-            }
+            if (uris.isNotEmpty()) sharedUrisState = uris
         }
-        if (uris.isNotEmpty()) sharedUrisState = uris
     }
 }
 
@@ -245,30 +249,56 @@ private fun FiRootApp(
 
     val scannerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { res ->
         if (res.resultCode == Activity.RESULT_OK) {
-            val result = GmsDocumentScanningResult.fromActivityResultIntent(res.data)
-            val bytesList = result?.pages?.mapNotNull { ReceiptImagePrep.readBytes(context, it.imageUri) }.orEmpty()
-            if (bytesList.isNotEmpty()) handleBytesList(bytesList, priceCheckMode)
+            runCatching {
+                val result = GmsDocumentScanningResult.fromActivityResultIntent(res.data)
+                val bytesList = result?.pages?.mapNotNull {
+                    runCatching { ReceiptImagePrep.readBytes(context, it.imageUri) }.getOrNull()
+                }.orEmpty()
+                if (bytesList.isNotEmpty()) handleBytesList(bytesList, priceCheckMode)
+            }.onFailure { err ->
+                refreshToast = "Could not read scan: ${err.message ?: "unexpected error"}"
+            }
         }
     }
 
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(10)) { uris ->
-        val bytesList = uris.mapNotNull { ReceiptImagePrep.readBytes(context, it) }
-        if (bytesList.isNotEmpty()) handleBytesList(bytesList, priceCheckMode)
+        runCatching {
+            val bytesList = uris.mapNotNull {
+                runCatching { ReceiptImagePrep.readBytes(context, it) }.getOrNull()
+            }
+            if (bytesList.isNotEmpty()) handleBytesList(bytesList, priceCheckMode)
+        }.onFailure { err ->
+            refreshToast = "Could not import photo: ${err.message ?: "unexpected error"}"
+        }
     }
 
     launchScanner = { forPriceCheck ->
         priceCheckMode = forPriceCheck
         val act = context as? Activity
         if (act != null) {
-            scannerClient.getStartScanIntent(act)
-                .addOnSuccessListener { intentSender ->
-                    scannerLauncher.launch(IntentSenderRequest.Builder(intentSender).build())
-                }
-                .addOnFailureListener {
-                    photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                }
+            runCatching {
+                scannerClient.getStartScanIntent(act)
+                    .addOnSuccessListener { intentSender ->
+                        runCatching {
+                            scannerLauncher.launch(IntentSenderRequest.Builder(intentSender).build())
+                        }.onFailure {
+                            photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        }
+                    }
+                    .addOnFailureListener {
+                        photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    }
+            }.onFailure {
+                photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            }
         } else {
             photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        FiCrashGuard.consumeLastCrashNotice(context)?.let { notice ->
+            refreshToast = notice
         }
     }
 
@@ -494,14 +524,20 @@ private fun FiRootApp(
         if (sharedUris.isNotEmpty()) {
             onConsumeShared()
             for (uri in sharedUris) {
-                val mime = context.contentResolver.getType(uri).orEmpty()
-                val bytes = if (mime.contains("pdf", true) || uri.toString().lowercase().endsWith(".pdf")) {
-                    ReceiptImagePrep.renderPdfToJpegBytes(context, uri)
-                } else {
-                    ReceiptImagePrep.readBytes(context, uri)
-                }
-                if (bytes != null) {
-                    ingestSinglePage(bytes)
+                runCatching {
+                    val mime = context.contentResolver.getType(uri).orEmpty()
+                    val bytes = if (mime.contains("pdf", true) || uri.toString().lowercase().endsWith(".pdf")) {
+                        ReceiptImagePrep.renderPdfToJpegBytes(context, uri)
+                    } else {
+                        ReceiptImagePrep.readBytes(context, uri)
+                    }
+                    if (bytes != null) {
+                        ingestSinglePage(bytes)
+                    } else {
+                        refreshToast = "Could not read shared file."
+                    }
+                }.onFailure { err ->
+                    refreshToast = "Share import failed: ${err.message ?: "invalid file"}"
                 }
             }
             currentTab = FiTab.RECEIPTS

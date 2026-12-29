@@ -276,8 +276,8 @@ public struct FrappeClient: ReceiptSyncClient, Sendable {
             return (normalizeSiteURL(fallbackSiteURL), code)
         }
 
-        // 3. Bare pairing code
-        if !trimmed.contains(" ") && trimmed.count >= 8 {
+        // 3. Bare pairing code (never accept broken JSON or URLs as bare codes)
+        if !trimmed.contains(" ") && !trimmed.hasPrefix("{") && !trimmed.contains("://") && trimmed.count >= 8 {
             return (normalizeSiteURL(fallbackSiteURL), trimmed)
         }
         return nil

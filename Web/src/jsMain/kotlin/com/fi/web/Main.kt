@@ -58,7 +58,21 @@ private var showReviewQueueModal: Boolean = false
 private var reviewQueueIndex: Int = 0
 private var reviewQueueList: List<dynamic> = emptyList()
 
+private fun safeSetStorage(key: String, value: String) {
+    try { localStorage.setItem(key, value) } catch (_: Throwable) {}
+}
+
 fun main() {
+    window.onerror = { message, _, _, _, _ ->
+        errorBanner = "Unexpected error: $message"
+        render()
+        true
+    }
+    window.addEventListener("unhandledrejection", { ev ->
+        val reason = ev.asDynamic().reason?.message ?: ev.asDynamic().reason?.toString() ?: "Request failed"
+        errorBanner = reason.toString()
+        render()
+    })
     injectStyles()
     window.addEventListener("online", {
         flushOfflineQueue()
@@ -360,14 +374,14 @@ private fun loadAllData() {
     render()
     apiCall("GET", "/api/method/fi.api.me").then<dynamic> { me: dynamic ->
         profile = me
-        localStorage.setItem(PROFILE_KEY, JSON.stringify(me))
+        safeSetStorage(PROFILE_KEY, JSON.stringify(me))
         if (activeCurrency.isEmpty()) {
             activeCurrency = (me?.default_currency as? String) ?: "ZMW"
         }
         apiCall("GET", "/api/method/fi.api.list_receipts?limit=200")
     }.then<dynamic> { list: dynamic ->
         receipts = list as Array<dynamic>
-        try { localStorage.setItem(RECEIPTS_CACHE_KEY, JSON.stringify(receipts)) } catch (_: Throwable) {}
+        safeSetStorage(RECEIPTS_CACHE_KEY, JSON.stringify(receipts))
         isOfflineCached = false
         apiCall("GET", "/api/method/fi.api.price_comparison?limit=150")
     }.then<Unit> { prices: dynamic ->

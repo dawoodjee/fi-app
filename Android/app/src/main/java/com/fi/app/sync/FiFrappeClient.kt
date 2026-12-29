@@ -70,7 +70,7 @@ object FiFrappeClient {
             }
         }
 
-        if (!trimmed.contains(' ') && trimmed.length >= 8) {
+        if (!trimmed.contains(' ') && !trimmed.startsWith("{") && !trimmed.contains("://") && trimmed.length >= 8) {
             return FrappeSession.normalizeSiteURL(fallbackSiteURL) to trimmed
         }
         return null
