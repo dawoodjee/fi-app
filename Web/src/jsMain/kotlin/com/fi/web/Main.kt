@@ -92,15 +92,45 @@ private fun injectStyles() {
     style.id = "fi-styles"
     style.textContent = """
         :root {
+            color-scheme: light dark;
             --bg: #F5F5F7;
             --card: #FFFFFF;
+            --surface-2: #FAFAFC;
+            --surface-hover: #F0F0F4;
             --ink: #111113;
+            --ink-inv: #FAF9F6;
             --muted: #6B7280;
             --line: rgba(17,17,19,0.08);
+            --chip-bg: rgba(17,17,19,0.06);
+            --dotted: rgba(17,17,19,0.22);
+            --dotted-hover: rgba(17,17,19,0.42);
+            --dotted-focus: rgba(17,17,19,0.60);
+            --dash-line: rgba(17,17,19,0.22);
             --green: #16A34A;
             --orange: #D97706;
             --indigo: #4F46E5;
             --red: #DC2626;
+        }
+        @media (prefers-color-scheme: dark) {
+            :root {
+                --bg: #0E0E11;
+                --card: #1B1B20;
+                --surface-2: #24242A;
+                --surface-hover: #2C2C34;
+                --ink: #FAF9F6;
+                --ink-inv: #111113;
+                --muted: #9CA3AF;
+                --line: rgba(255,255,255,0.10);
+                --chip-bg: rgba(255,255,255,0.08);
+                --dotted: rgba(255,255,255,0.28);
+                --dotted-hover: rgba(255,255,255,0.50);
+                --dotted-focus: rgba(255,255,255,0.75);
+                --dash-line: rgba(255,255,255,0.22);
+                --green: #22C55E;
+                --orange: #F59E0B;
+                --indigo: #818CF8;
+                --red: #F87171;
+            }
         }
         * { box-sizing: border-box; }
         body {
@@ -113,7 +143,7 @@ private fun injectStyles() {
         .mono { font-family: "Space Mono", ui-monospace, SFMono-Regular, Menlo, monospace; }
         .fi-badge {
             display: inline-flex; align-items: center; justify-content: center;
-            background: #111113; color: #FAF9F6; border-radius: 10px;
+            background: var(--ink); color: var(--ink-inv); border-radius: 10px;
             font-family: "Space Mono", monospace; font-weight: 400; letter-spacing: 0;
             user-select: none; flex-shrink: 0;
         }
@@ -132,25 +162,26 @@ private fun injectStyles() {
             border-radius: 18px; padding: 22px;
         }
         .drop-zone {
-            border: 1.5px dashed rgba(17,17,19,0.22); border-radius: 14px;
-            padding: 18px 20px; text-align: center; background: #FAFAFC;
+            border: 1.5px dashed var(--dash-line); border-radius: 14px;
+            padding: 18px 20px; text-align: center; background: var(--surface-2);
             color: var(--muted); font-size: 13px; cursor: pointer;
             transition: border-color .15s, background .15s;
         }
         .drop-zone:hover, .drop-zone.dragover {
-            border-color: var(--ink); background: #F0F0F4; color: var(--ink);
+            border-color: var(--ink); background: var(--surface-hover); color: var(--ink);
         }
         .qr-box {
             display: inline-flex; padding: 10px; background: #FFFFFF;
             border: 1px solid var(--line); border-radius: 12px;
         }
         [data-tip] { position: relative; }
-        [data-tip]:hover::after {
+        [data-tip]:hover::after,
+        [data-tip]:focus-visible::after {
             content: attr(data-tip);
             position: absolute; bottom: calc(100% + 6px); left: 50%; transform: translateX(-50%);
-            background: #111113; color: #FAF9F6; padding: 6px 10px; border-radius: 8px;
+            background: var(--ink); color: var(--ink-inv); padding: 6px 10px; border-radius: 8px;
             font-size: 11px; font-weight: 500; white-space: nowrap; z-index: 500; pointer-events: none;
-            box-shadow: 0 6px 18px rgba(0,0,0,0.18);
+            box-shadow: 0 6px 18px rgba(0,0,0,0.24);
         }
         .tip-icon {
             display: inline-flex; align-items: center; justify-content: center;
@@ -161,46 +192,46 @@ private fun injectStyles() {
         .spacer { flex: 1; }
         .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
         .btn {
-            border: 1px solid var(--line); background: #fff; color: var(--ink);
+            border: 1px solid var(--line); background: var(--card); color: var(--ink);
             border-radius: 10px; padding: 8px 14px; font-size: 13px; font-weight: 600;
             cursor: pointer; transition: opacity .15s;
         }
         .btn:hover { opacity: .82; }
-        .btn-primary { background: #111113; color: #FAF9F6; border-color: #111113; }
-        .btn-danger { color: var(--red); border-color: rgba(220,38,38,0.2); }
-        .btn-green { color: var(--green); border-color: rgba(22,163,74,0.25); }
+        .btn-primary { background: var(--ink); color: var(--ink-inv); border-color: var(--ink); }
+        .btn-danger { color: var(--red); border-color: rgba(220,38,38,0.25); }
+        .btn-green { color: var(--green); border-color: rgba(22,163,74,0.28); }
         .chip {
-            border: none; background: rgba(17,17,19,0.06); color: var(--ink);
+            border: none; background: var(--chip-bg); color: var(--ink);
             border-radius: 999px; padding: 6px 12px; font-size: 12px; font-weight: 500; cursor: pointer;
         }
-        .chip.active { background: #111113; color: #FAF9F6; }
+        .chip.active { background: var(--ink); color: var(--ink-inv); }
         .pill {
             display: inline-block; border-radius: 999px; padding: 2px 8px;
             font-size: 11px; font-weight: 600;
         }
-        .pill-green { background: rgba(22,163,74,0.12); color: var(--green); }
-        .pill-orange { background: rgba(217,119,6,0.12); color: var(--orange); }
-        .pill-indigo { background: rgba(79,70,229,0.12); color: var(--indigo); }
-        .pill-gray { background: rgba(17,17,19,0.06); color: var(--muted); }
+        .pill-green { background: rgba(22,163,74,0.14); color: var(--green); }
+        .pill-orange { background: rgba(217,119,6,0.14); color: var(--orange); }
+        .pill-indigo { background: rgba(79,70,229,0.14); color: var(--indigo); }
+        .pill-gray { background: var(--chip-bg); color: var(--muted); }
         input, select, textarea {
             border: 1px solid var(--line); border-radius: 10px; padding: 9px 12px;
-            font-size: 13px; background: #fff; color: var(--ink); font-family: inherit;
+            font-size: 13px; background: var(--card); color: var(--ink); font-family: inherit;
         }
-        input:focus, select:focus, textarea:focus { outline: 2px solid #111113; outline-offset: -1px; }
+        input:focus, select:focus, textarea:focus { outline: 2px solid var(--ink); outline-offset: -1px; }
         .inline-edit {
             border: none;
-            border-bottom: 1.5px dotted rgba(17,17,19,0.22);
+            border-bottom: 1.5px dotted var(--dotted);
             border-radius: 0;
             background: transparent;
             padding: 2px 0;
             transition: border-color .16s ease;
         }
         .inline-edit:hover {
-            border-bottom-color: rgba(17,17,19,0.42);
+            border-bottom-color: var(--dotted-hover);
         }
         .inline-edit:focus {
             border: none;
-            border-bottom: 1.5px solid rgba(17,17,19,0.60);
+            border-bottom: 1.5px solid var(--dotted-focus);
             outline: none;
             background: transparent;
         }
@@ -569,8 +600,8 @@ private fun render() {
                 </div>
                 <div class="spacer"></div>
                 $updatePillHtml
-                <button class="btn" id="btn-refresh">${if (isLoading) "Loading…" else "Refresh"}</button>
-                <button class="btn" id="btn-signout">Sign Out</button>
+                <button class="btn" id="btn-refresh" data-tip="Sync receipts and check updates">${if (isLoading) "Loading…" else "Refresh"}</button>
+                <button class="btn" id="btn-signout" data-tip="Sign out of this browser">Sign Out</button>
             </div>
         </div>
         <div class="container">
@@ -580,7 +611,7 @@ private fun render() {
             $bodyHtml
         </div>
         <div class="footer">
-            <div><strong style="color:#111113">Fi</strong> <button class="mono" data-open-whats-new="1" style="border:none;background:rgba(17,17,19,0.06);padding:2px 6px;border-radius:6px;cursor:pointer;color:var(--muted);font-size:12px">${FiSharedInfo.VERSION}</button> · Free &amp; open source · Bring your own AI</div>
+            <div><strong style="color:var(--ink)">Fi</strong> <button class="mono" data-open-whats-new="1" data-tip="View release notes" style="border:none;background:var(--chip-bg);padding:2px 6px;border-radius:6px;cursor:pointer;color:var(--muted);font-size:12px">${FiSharedInfo.VERSION}</button> · Free &amp; open source · Bring your own AI</div>
             <div>
                 <a href="${FiSharedInfo.AUTHOR_URL}" target="_blank" rel="noopener">Made by ${FiSharedInfo.AUTHOR_NAME}</a>
                 &nbsp;·&nbsp;
@@ -735,7 +766,7 @@ private fun renderReceipts(): String {
                 <button class="chip ${if (scopeFilter == "all") "active" else ""}" data-scope="all">All</button>
                 <button class="chip ${if (scopeFilter == "business") "active" else ""}" data-scope="business">Business</button>
                 <button class="chip ${if (scopeFilter == "personal") "active" else ""}" data-scope="personal">Personal</button>
-                ${if (needsReviewList().isNotEmpty()) """<button class="chip" id="btn-open-review" style="background:rgba(234,88,12,0.12);color:#EA580C;font-weight:600">Review ${needsReviewList().size}</button>""" else ""}
+                ${if (needsReviewList().isNotEmpty()) """<button class="chip" id="btn-open-review" data-tip="Clear incomplete receipts" style="background:rgba(234,88,12,0.14);color:var(--orange);font-weight:600">Review ${needsReviewList().size}</button>""" else ""}
                 <input id="search-input" type="search" placeholder="Search merchant or category…" value="${esc(searchQuery)}" style="min-width:220px">
                 <div class="spacer"></div>
                 <label class="btn btn-primary" style="display:inline-flex;align-items:center;gap:6px" data-tip="Upload one or more receipt images">
@@ -744,7 +775,7 @@ private fun renderReceipts(): String {
                 </label>
             </div>
             <div id="drop-zone" class="drop-zone" style="margin-bottom:14px">
-                ${if (uploadProgress != null) """<strong>${esc(uploadProgress)}</strong>""" else """Drop receipt photos here or <strong>click to browse</strong> (supports batch &amp; duplicate check)"""}
+                ${if (uploadProgress != null) """<strong>${esc(uploadProgress)}</strong>""" else """Drop receipts or <strong>click to browse</strong>"""}
             </div>
             ${if (pendingDuplicateFiles.isNotEmpty()) """
                 <div class="banner" style="margin-bottom:14px;background:#FEF3C7;color:#92400E;border:1px solid #FDE68A;display:flex;align-items:center;gap:10px">
@@ -1092,7 +1123,7 @@ private fun renderSettings(): String {
             <div class="row">
                 <input id="merge-src" placeholder="Source names (comma-separated)" style="flex:1;min-width:200px">
                 <input id="merge-tgt" placeholder="Target canonical name" style="flex:1;min-width:180px">
-                <button class="btn btn-primary" id="btn-merge-vendors">Merge</button>
+                <button class="btn btn-primary" id="btn-merge-vendors" data-tip="Combine duplicate merchant spellings">Merge</button>
             </div>
         </div>
         <div class="card">

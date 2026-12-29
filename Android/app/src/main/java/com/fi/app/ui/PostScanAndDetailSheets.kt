@@ -600,7 +600,11 @@ fun ReceiptDetailPane(
             val splitSum = receipt.splits.sumOf { it.amount }
             val remaining = totalVal - splitSum
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("SPLITS", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                    Text("SPLITS", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.width(6.dp))
+                    FiInfoTip("Split across categories or Business/Personal.")
+                }
                 if (receipt.splits.isNotEmpty()) {
                     Text(
                         "Rem: ${FiFormat.money(remaining, receipt.currency)}",

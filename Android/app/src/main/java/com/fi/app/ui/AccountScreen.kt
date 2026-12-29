@@ -357,9 +357,10 @@ fun AccountScreen(store: FiStore) {
         // Local AI (Offline)
         FiCard(modifier = Modifier.fillMaxWidth()) {
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
+                Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
                     Text("LOCAL AI (OFFLINE)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = FontWeight.SemiBold)
-                    Text("Zero-cloud structuring via Ollama / llama.cpp.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.width(6.dp))
+                    FiInfoTip("Runs over OCR text via Ollama or llama.cpp. Zero cloud.")
                 }
                 Switch(
                     checked = store.localAIConfig.enabled,
@@ -408,7 +409,11 @@ fun AccountScreen(store: FiStore) {
                 Spacer(Modifier.height(12.dp))
                 HorizontalDivider(color = FiPalette.hairline())
                 Spacer(Modifier.height(10.dp))
-                Text("ON-DEVICE MODELS (GGUF)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = FontWeight.SemiBold)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("ON-DEVICE MODELS (GGUF)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.width(6.dp))
+                    FiInfoTip("Cached locally for offline structuring.")
+                }
                 Spacer(Modifier.height(6.dp))
                 OnDeviceModelSpec.catalog.forEach { spec ->
                     val installed = remember(spec.id, modelTick) { FiLocalModelManager.isInstalled(context, spec) }

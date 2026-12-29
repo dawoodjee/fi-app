@@ -505,12 +505,10 @@ struct SettingsView: View {
     private var localAISection: some View {
         Section {
             Toggle(isOn: $store.localAIConfig.enabled) {
-                VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
                     Text("Local AI (Offline)")
                         .font(.subheadline.weight(.medium))
-                    Text("Zero-cloud structuring over OCR text via Ollama / llama.cpp.")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
+                    FiInfoTip(text: "Runs over OCR text via Ollama or llama.cpp. Zero cloud.")
                 }
             }
 
@@ -527,7 +525,7 @@ struct SettingsView: View {
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 5)
                                     .background(selected ? Color.primary : Color.secondary.opacity(0.12))
-                                    .foregroundStyle(selected ? Color.white : Color.primary)
+                                    .foregroundStyle(selected ? Color.fiBackground : Color.primary)
                                     .clipShape(Capsule())
                             }
                             .buttonStyle(.plain)
@@ -575,9 +573,12 @@ struct SettingsView: View {
 
                 Divider()
 
-                Text("On-Device Models (GGUF)")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
+                HStack(spacing: 6) {
+                    Text("On-Device Models (GGUF)")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    FiInfoTip(text: "Cached locally for offline structuring.")
+                }
 
                 ForEach(OnDeviceModelSpec.catalog) { spec in
                     let installed = modelTick >= 0 && OnDeviceModelManager.isInstalled(spec)

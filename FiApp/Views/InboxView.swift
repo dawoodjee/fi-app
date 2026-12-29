@@ -50,6 +50,7 @@ struct InboxView: View {
                                     .foregroundStyle(.orange)
                             }
                             .buttonStyle(.plain)
+                            .help("Quickly verify incomplete scans")
                         }
                         Spacer()
                     }

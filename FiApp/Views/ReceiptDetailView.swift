@@ -415,9 +415,12 @@ struct ReceiptDetailView: View {
         let remaining = totalVal - splitSum
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("SPLITS")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.secondary)
+                HStack(spacing: 6) {
+                    Text("SPLITS")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    FiInfoTip(text: "Split across categories or Business/Personal.")
+                }
                 Spacer()
                 if !receipt.splits.isEmpty {
                     Text("Rem: \(ReceiptFormat.money(remaining, currency: receipt.currency))")
@@ -466,6 +469,7 @@ struct ReceiptDetailView: View {
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(.bordered)
+            .help("Add a split row for this receipt")
         }
         .padding(16)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
