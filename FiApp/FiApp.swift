@@ -54,10 +54,12 @@ enum AppDestination: String, CaseIterable, Identifiable {
 
 struct RootNavigationView: View {
     @Bindable var store: ReceiptStore
+    @Environment(\.scenePhase) private var scenePhase
     @State private var selectedTab: AppDestination = .inbox
     @State private var selectedReceiptID: UUID?
     @State private var showScanner = false
     @State private var showFileImporter = false
+    @State private var showFirstScanModelOffer = false
     @State private var postScanResult: QuickCaptureResult?
     @State private var pendingDuplicateResult: QuickCaptureResult?
     @State private var multiPageDraft: [Data]?
@@ -166,8 +168,45 @@ struct RootNavigationView: View {
                 },
                 onDone: {
                     postScanResult = nil
+                    if !store.receipts.isEmpty && !store.hasOfferedLocalModelDownload && !OnDeviceModelManager.hasAnyInstalledModel() {
+                        store.hasOfferedLocalModelDownload = true
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                            showFirstScanModelOffer = true
+                        }
+                    }
                 }
             )
+        }
+        .alert("Download offline AI model?", isPresented: $showFirstScanModelOffer) {
+            Button("Download SmolLM2 (270 MB)") {
+                if let spec = OnDeviceModelSpec.catalog.first {
+                    store.localAIConfig.enabled = true
+                    store.localAIConfig.selectedLocalModelId = spec.id
+                    Task {
+                        _ = try? await OnDeviceModelManager.download(spec) { _ in }
+                    }
+                }
+            }
+            Button("Choose in Settings") {
+                store.localAIConfig.enabled = true
+                selectedTab = .settings
+            }
+            Button("Not now", role: .cancel) {}
+        } message: {
+            Text("Improve receipt reading offline with a tiny on-device model. Downloads pause and resume automatically.")
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                Task { await store.autoRefreshIfNeeded() }
+            }
+        }
+        .task {
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(60))
+                if scenePhase == .active {
+                    await store.autoRefreshIfNeeded()
+                }
+            }
         }
         .fileImporter(
             isPresented: $showFileImporter,

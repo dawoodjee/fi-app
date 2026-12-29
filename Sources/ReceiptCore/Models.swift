@@ -17,7 +17,7 @@ public struct WhatsNewEntry: Identifiable, Sendable {
 
 public enum FiAppInfo {
     public static let minor = 8
-    public static let improvement = 1
+    public static let improvement = 2
     public static let debug = 0
     public static let version: String = debug > 0 ? "0.\(minor).\(improvement).\(debug)" : "0.\(minor).\(improvement)"
     public static let marketingVersion = "0.\(minor).\(improvement)"
@@ -29,6 +29,16 @@ public enum FiAppInfo {
     public static let webURL = URL(string: "https://fi.bantoo.app")!
 
     public static let whatsNew: [WhatsNewEntry] = [
+        WhatsNewEntry(
+            version: "0.8.2",
+            title: "Auto-Refresh & Resumable AI",
+            items: [
+                "Auto-refresh with spinning sync icon turning into a green checked cloud when synced",
+                "Resumable HTTP-Range model downloads with pause/resume & auto-retry on weak networks",
+                "First-scan prompt offering an offline AI model after preview closes",
+                "Custom IP/server endpoint toggle moved below on-device models (Technical view only)"
+            ]
+        ),
         WhatsNewEntry(
             version: "0.8.1",
             title: "Dark Mode, Guards & Bundle ID",

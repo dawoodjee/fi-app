@@ -96,6 +96,13 @@ class FiStore(private val context: Context) {
         private set
     var availableUpdateNotes by mutableStateOf<String?>(null)
         private set
+    var lastRefreshAtMs by mutableStateOf(0L)
+        private set
+    var hasOfferedLocalModelDownload by mutableStateOf(prefs.getBoolean("local_ai_offered_v1", false))
+        private set
+
+    val isFullySynced: Boolean
+        get() = isSignedIn && !isPulling && !isSyncingBatch && pendingSyncCount == 0 && lastSyncError == null
 
     var postScanMode by mutableStateOf(PostScanBehavior.fromRaw(prefs.getString("post_scan_mode", "preview")))
         private set
@@ -113,7 +120,8 @@ class FiStore(private val context: Context) {
             endpointUrl = prefs.getString("local_ai_url", "http://127.0.0.1:11434/v1/chat/completions")
                 ?: "http://127.0.0.1:11434/v1/chat/completions",
             model = prefs.getString("local_ai_model", "qwen2.5:1.5b") ?: "qwen2.5:1.5b",
-            selectedLocalModelId = prefs.getString("local_ai_model_id", null)
+            selectedLocalModelId = prefs.getString("local_ai_model_id", null),
+            useCustomEndpoint = prefs.getBoolean("local_ai_custom_endpoint", false)
         )
     )
         private set
@@ -209,7 +217,13 @@ class FiStore(private val context: Context) {
             .putString("local_ai_url", config.endpointUrl)
             .putString("local_ai_model", config.model)
             .putString("local_ai_model_id", config.selectedLocalModelId)
+            .putBoolean("local_ai_custom_endpoint", config.useCustomEndpoint)
             .apply()
+    }
+
+    fun markLocalModelOfferHandled() {
+        hasOfferedLocalModelDownload = true
+        prefs.edit().putBoolean("local_ai_offered_v1", true).apply()
     }
 
     // MARK: - Zero-Prompt Capture & Handwritten Ink Fallback
@@ -641,7 +655,20 @@ class FiStore(private val context: Context) {
         drainUploadQueue()
         pullFromFrappe()
         checkForUpdate()
+        lastRefreshAtMs = System.currentTimeMillis()
         return lastSyncError ?: "Synced · ${receipts.size} receipts"
+    }
+
+    suspend fun autoRefreshIfNeeded(minIntervalMs: Long = 45_000L) {
+        if (!isSignedIn || isPulling || isSyncingBatch) return
+        val now = System.currentTimeMillis()
+        if (lastRefreshAtMs > 0L && (now - lastRefreshAtMs) < minIntervalMs) return
+        lastSyncError = null
+        refreshProfile()
+        drainUploadQueue()
+        pullFromFrappe()
+        checkForUpdate()
+        lastRefreshAtMs = System.currentTimeMillis()
     }
 
     suspend fun saveSiteConfig(

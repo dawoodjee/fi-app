@@ -138,19 +138,7 @@ struct InsightsView: View {
             }
             ToolbarItemGroup(placement: .primaryAction) {
                 if store.isSignedIn {
-                    Button {
-                        Task {
-                            await store.refreshAll()
-                            if let msg = store.refreshStatusMessage { showBanner(msg) }
-                        }
-                    } label: {
-                        if store.isRefreshing {
-                            ProgressView().controlSize(.small)
-                        } else {
-                            Label("Refresh", systemImage: "arrow.triangle.2.circlepath")
-                        }
-                    }
-                    .disabled(store.isRefreshing)
+                    SyncStatusButton(store: store)
                 }
 
                 Menu {

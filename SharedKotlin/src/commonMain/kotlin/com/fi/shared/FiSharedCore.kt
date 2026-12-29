@@ -15,7 +15,7 @@ data class WhatsNewEntry(
 
 object FiSharedInfo {
     const val MINOR = 8
-    const val IMPROVEMENT = 1
+    const val IMPROVEMENT = 2
     const val DEBUG = 0
     val VERSION: String = if (DEBUG > 0) "0.$MINOR.$IMPROVEMENT.$DEBUG" else "0.$MINOR.$IMPROVEMENT"
     const val AUTHOR_NAME = "Adam Dawoodjee"
@@ -25,6 +25,16 @@ object FiSharedInfo {
     const val LANDING_URL = "/"
 
     val whatsNew: List<WhatsNewEntry> = listOf(
+        WhatsNewEntry(
+            version = "0.8.2",
+            title = "Auto-Refresh & Resumable AI",
+            items = listOf(
+                "Auto-refresh with spinning sync icon turning into a green checked cloud when synced",
+                "Resumable HTTP-Range model downloads with pause/resume & auto-retry on weak networks",
+                "First-scan prompt offering an offline AI model after preview closes",
+                "Custom IP/server endpoint toggle moved below on-device models (Technical view only)"
+            )
+        ),
         WhatsNewEntry(
             version = "0.8.1",
             title = "Dark Mode, Guards & Bundle ID",

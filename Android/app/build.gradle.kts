@@ -12,8 +12,8 @@ android {
         applicationId = "com.dawoodjee.fi"
         minSdk = 28
         targetSdk = 35
-        versionCode = 8010
-        versionName = "0.8.1"
+        versionCode = 8020
+        versionName = "0.8.2"
     }
 
     buildTypes {
@@ -45,7 +45,7 @@ kotlin {
 }
 
 dependencies {
-    implementation("com.fi.shared:fi-shared:0.8.1")
+    implementation("com.fi.shared:fi-shared:0.8.2")
     val composeBom = platform("androidx.compose:compose-bom:2025.02.00")
     implementation(composeBom)
     implementation("androidx.activity:activity-compose:1.10.1")

@@ -54,6 +54,8 @@ struct SettingsView: View {
     @State private var mergeSelected: Set<String> = []
     @State private var downloadingModelID: String?
     @State private var modelDownloadProgress: Double = 0
+    @State private var modelDownloadStatus: String?
+    @State private var modelDownloadTask: Task<Void, Never>?
     @State private var modelTick = 0
 
     private static let mcpBinaryPath = "/Users/quan/Swift/MCP/fi-mcp"
@@ -513,85 +515,34 @@ struct SettingsView: View {
             }
 
             if store.localAIConfig.enabled {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(LocalAIConfig.presetModels, id: \.self) { model in
-                            let selected = store.localAIConfig.model == model
-                            Button {
-                                store.localAIConfig.model = model
-                            } label: {
-                                Text(model)
-                                    .font(SpaceMonoFont.regular(size: 11))
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 5)
-                                    .background(selected ? Color.primary : Color.secondary.opacity(0.12))
-                                    .foregroundStyle(selected ? Color.fiBackground : Color.primary)
-                                    .clipShape(Capsule())
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .padding(.vertical, 2)
-                }
-
-                TextField("Endpoint URL", text: $store.localAIConfig.endpointURL, prompt: Text("http://127.0.0.1:11434/v1/chat/completions"))
-                    #if os(iOS)
-                    .textInputAutocapitalization(.never)
-                    .keyboardType(.URL)
-                    #endif
-                    .autocorrectionDisabled()
-                    .font(SpaceMonoFont.regular(size: 11))
-
-                HStack {
-                    Button {
-                        isTestingLocalAI = true
-                        localAIMessage = nil
-                        let cfg = store.localAIConfig
-                        Task {
-                            do {
-                                localAIMessage = try await LocalAIExtractor.testConnection(config: cfg)
-                            } catch {
-                                localAIMessage = "Unreachable: \(error.localizedDescription)"
-                            }
-                            isTestingLocalAI = false
-                        }
-                    } label: {
-                        HStack(spacing: 6) {
-                            if isTestingLocalAI { ProgressView().controlSize(.small) }
-                            Text(isTestingLocalAI ? "Testing…" : "Test Local AI")
-                        }
-                    }
-                    .disabled(isTestingLocalAI)
-                    Spacer()
-                    if let localAIMessage {
-                        Text(localAIMessage)
-                            .font(.caption2)
-                            .foregroundStyle(localAIMessage.hasPrefix("Connected") ? Color.green : Color.secondary)
-                            .lineLimit(1)
-                    }
-                }
-
-                Divider()
-
                 HStack(spacing: 6) {
                     Text("On-Device Models (GGUF)")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
-                    FiInfoTip(text: "Cached locally for offline structuring.")
+                    FiInfoTip(text: "Cached locally. Downloads resume if interrupted.")
                 }
 
                 ForEach(OnDeviceModelSpec.catalog) { spec in
                     let installed = modelTick >= 0 && OnDeviceModelManager.isInstalled(spec)
                     let isDownloading = downloadingModelID == spec.id
+                    let savedBytes = modelTick >= 0 ? OnDeviceModelManager.partialBytes(for: spec) : 0
                     HStack(alignment: .center, spacing: 10) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("\(spec.name) · \(spec.sizeMB) MB")
                                 .font(.caption.weight(.medium))
-                            Text(spec.note)
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
                             if isDownloading {
                                 ProgressView(value: modelDownloadProgress)
+                                Text(modelDownloadStatus ?? "\(Int(modelDownloadProgress * 100))% downloaded")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            } else if !installed && savedBytes > 0 {
+                                Text("Paused · \(savedBytes / (1024 * 1024)) / \(spec.sizeMB) MB")
+                                    .font(.caption2)
+                                    .foregroundStyle(.orange)
+                            } else {
+                                Text(spec.note)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
                             }
                         }
                         Spacer()
@@ -601,30 +552,143 @@ struct SettingsView: View {
                                 modelTick += 1
                             }
                             .font(.caption)
-                        } else {
-                            Button(isDownloading ? "\(Int(modelDownloadProgress * 100))%" : "Get") {
-                                downloadingModelID = spec.id
-                                modelDownloadProgress = 0
-                                Task {
-                                    do {
-                                        _ = try await OnDeviceModelManager.download(spec) { p in
-                                            Task { @MainActor in modelDownloadProgress = p }
-                                        }
-                                        store.localAIConfig.selectedLocalModelId = spec.id
-                                        localAIMessage = "Downloaded \(spec.name)"
-                                    } catch {
-                                        localAIMessage = error.localizedDescription
-                                    }
+                        } else if isDownloading {
+                            HStack(spacing: 6) {
+                                Button("Pause") {
+                                    modelDownloadTask?.cancel()
+                                    modelDownloadTask = nil
                                     downloadingModelID = nil
+                                    modelDownloadStatus = nil
                                     modelTick += 1
                                 }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                Button("Cancel", role: .destructive) {
+                                    modelDownloadTask?.cancel()
+                                    modelDownloadTask = nil
+                                    OnDeviceModelManager.cancelAndClear(spec)
+                                    downloadingModelID = nil
+                                    modelDownloadStatus = nil
+                                    modelTick += 1
+                                }
+                                .font(.caption2)
                             }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                            .disabled(downloadingModelID != nil)
+                        } else {
+                            HStack(spacing: 6) {
+                                Button(savedBytes > 0 ? "Resume" : "Get") {
+                                    downloadingModelID = spec.id
+                                    modelDownloadProgress = Double(savedBytes) / Double(max(1, Int64(spec.sizeMB) * 1024 * 1024))
+                                    modelDownloadStatus = savedBytes > 0 ? "Resuming…" : "Starting…"
+                                    modelDownloadTask = Task {
+                                        do {
+                                            _ = try await OnDeviceModelManager.download(spec) { p in
+                                                Task { @MainActor in
+                                                    modelDownloadProgress = p.fraction
+                                                    let recMB = p.bytesReceived / (1024 * 1024)
+                                                    let totMB = max(1, p.totalBytes / (1024 * 1024))
+                                                    modelDownloadStatus = p.statusMessage ?? "\(recMB) / \(totMB) MB (\(Int(p.fraction * 100))%)"
+                                                }
+                                            }
+                                            store.localAIConfig.selectedLocalModelId = spec.id
+                                            localAIMessage = "Downloaded \(spec.name)"
+                                        } catch is CancellationError {
+                                            localAIMessage = "Paused \(spec.name)"
+                                        } catch {
+                                            localAIMessage = "Paused — \(error.localizedDescription)"
+                                        }
+                                        downloadingModelID = nil
+                                        modelDownloadTask = nil
+                                        modelDownloadStatus = nil
+                                        modelTick += 1
+                                    }
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                .disabled(downloadingModelID != nil)
+                                if savedBytes > 0 {
+                                    Button("Clear", role: .destructive) {
+                                        OnDeviceModelManager.cancelAndClear(spec)
+                                        modelTick += 1
+                                    }
+                                    .font(.caption2)
+                                }
+                            }
                         }
                     }
                     .padding(.vertical, 2)
+                }
+
+                // Technical-only custom server / IP endpoint toggle below on-device models
+                if store.isSystemManager && store.showTechnicalDetails {
+                    Divider()
+
+                    Toggle(isOn: $store.localAIConfig.useCustomEndpoint) {
+                        HStack(spacing: 6) {
+                            Text("Custom server / IP endpoint")
+                                .font(.caption.weight(.medium))
+                            FiInfoTip(text: "Connect to Ollama or llama.cpp on a LAN IP.")
+                        }
+                    }
+
+                    if store.localAIConfig.useCustomEndpoint {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(LocalAIConfig.presetModels, id: \.self) { model in
+                                    let selected = store.localAIConfig.model == model
+                                    Button {
+                                        store.localAIConfig.model = model
+                                    } label: {
+                                        Text(model)
+                                            .font(SpaceMonoFont.regular(size: 11))
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 5)
+                                            .background(selected ? Color.primary : Color.secondary.opacity(0.12))
+                                            .foregroundStyle(selected ? Color.fiBackground : Color.primary)
+                                            .clipShape(Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(.vertical, 2)
+                        }
+
+                        TextField("Endpoint URL", text: $store.localAIConfig.endpointURL, prompt: Text("http://127.0.0.1:11434/v1/chat/completions"))
+                            #if os(iOS)
+                            .textInputAutocapitalization(.never)
+                            .keyboardType(.URL)
+                            #endif
+                            .autocorrectionDisabled()
+                            .font(SpaceMonoFont.regular(size: 11))
+
+                        HStack {
+                            Button {
+                                isTestingLocalAI = true
+                                localAIMessage = nil
+                                let cfg = store.localAIConfig
+                                Task {
+                                    do {
+                                        localAIMessage = try await LocalAIExtractor.testConnection(config: cfg)
+                                    } catch {
+                                        localAIMessage = "Unreachable: \(error.localizedDescription)"
+                                    }
+                                    isTestingLocalAI = false
+                                }
+                            } label: {
+                                HStack(spacing: 6) {
+                                    if isTestingLocalAI { ProgressView().controlSize(.small) }
+                                    Text(isTestingLocalAI ? "Testing…" : "Test Local AI")
+                                }
+                            }
+                            .disabled(isTestingLocalAI)
+                            Spacer()
+                            if let localAIMessage {
+                                Text(localAIMessage)
+                                    .font(.caption2)
+                                    .foregroundStyle(localAIMessage.hasPrefix("Connected") ? Color.green : Color.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                    }
                 }
             }
         } header: {

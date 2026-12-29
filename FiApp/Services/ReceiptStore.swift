@@ -63,6 +63,7 @@ public final class ReceiptStore {
     private static let localBudgetsKey = "fi.local.budgets.v3"
     private static let localVendorRulesKey = "fi.local.vendorRules.v3"
     private static let localAIConfigDefaultsKey = "fi.localAI.config.v1"
+    private static let localModelOfferDefaultsKey = "fi.localAI.offeredAfterFirstScan.v1"
 
     public var receipts: [ReceiptRecord] = []
     public var imageStore: [UUID: Data] = [:]
@@ -81,6 +82,14 @@ public final class ReceiptStore {
     public var availableUpdateURL: URL = FiAppInfo.githubURL.appendingPathComponent("releases/latest")
     public var availableUpdateNotes: String? = nil
     public var lastScanQualityScore: Double? = nil
+    public var lastRefreshAt: Date? = nil
+    public var hasOfferedLocalModelDownload: Bool = UserDefaults.standard.bool(forKey: "fi.localAI.offeredAfterFirstScan.v1") {
+        didSet { UserDefaults.standard.set(hasOfferedLocalModelDownload, forKey: Self.localModelOfferDefaultsKey) }
+    }
+
+    public var isFullySynced: Bool {
+        isSignedIn && !isRefreshing && !isSyncingBatch && pendingSyncCount == 0 && lastSyncError == nil
+    }
 
     public var localCategories: [String] = ReceiptCategories.all
     public var localBudgets: [String: CurrencyBudget] = [:]
@@ -757,6 +766,7 @@ public final class ReceiptStore {
         }
         await checkForUpdate()
         isRefreshing = false
+        lastRefreshAt = Date()
         refreshStatusMessage = lastSyncError ?? (isSignedIn ? "Synced · \(receipts.count) receipts" : "Sign in to sync")
         let captured = refreshStatusMessage
         Task { [weak self] in
@@ -765,6 +775,21 @@ public final class ReceiptStore {
                 self?.refreshStatusMessage = nil
             }
         }
+    }
+
+    public func autoRefreshIfNeeded(minIntervalSeconds: TimeInterval = 45) async {
+        guard isSignedIn, !isRefreshing, !isSyncingBatch else { return }
+        if let last = lastRefreshAt, Date().timeIntervalSince(last) < minIntervalSeconds {
+            return
+        }
+        isRefreshing = true
+        lastSyncError = nil
+        await refreshProfile()
+        await syncAllPending()
+        try? await pullFromFrappe()
+        await checkForUpdate()
+        isRefreshing = false
+        lastRefreshAt = Date()
     }
 
     public func switchAccount(to accountID: String) {

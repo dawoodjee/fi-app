@@ -113,6 +113,8 @@ fun AccountScreen(store: FiStore) {
     var showMergeVendors by remember { mutableStateOf(false) }
     var downloadingModelId by remember { mutableStateOf<String?>(null) }
     var downloadProgress by remember { mutableStateOf(0f) }
+    var downloadStatus by remember { mutableStateOf<String?>(null) }
+    var downloadJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var modelTick by remember { mutableStateOf(0) }
 
     LaunchedEffect(store.activeAccountID, store.activeSession?.companyName, store.activeSession?.workspaceStage) {
@@ -369,54 +371,15 @@ fun AccountScreen(store: FiStore) {
             }
             if (store.localAIConfig.enabled) {
                 Spacer(Modifier.height(10.dp))
-                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    LocalAIConfig.presetModels.forEach { model ->
-                        SoftChip(model, store.localAIConfig.model == model, {
-                            store.updateLocalAIConfig(store.localAIConfig.copy(model = model))
-                        })
-                    }
-                }
-                Spacer(Modifier.height(8.dp))
-                OutlinedTextField(
-                    value = store.localAIConfig.endpointUrl,
-                    onValueChange = { store.updateLocalAIConfig(store.localAIConfig.copy(endpointUrl = it)) },
-                    label = { Text("Endpoint URL") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Spacer(Modifier.height(8.dp))
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedButton(
-                        enabled = !isTestingLocalAI,
-                        onClick = {
-                            scope.launch {
-                                isTestingLocalAI = true
-                                localAIMessage = null
-                                try {
-                                    localAIMessage = FiLocalAI.testConnection(store.localAIConfig)
-                                } catch (e: Exception) {
-                                    localAIMessage = "Unreachable: ${e.message}"
-                                } finally {
-                                    isTestingLocalAI = false
-                                }
-                            }
-                        }
-                    ) { Text(if (isTestingLocalAI) "Testing…" else "Test Local AI") }
-                    localAIMessage?.let {
-                        Text(it, style = MaterialTheme.typography.bodySmall, color = if (it.startsWith("Connected")) FiPalette.green else MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-                Spacer(Modifier.height(12.dp))
-                HorizontalDivider(color = FiPalette.hairline())
-                Spacer(Modifier.height(10.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("ON-DEVICE MODELS (GGUF)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.width(6.dp))
-                    FiInfoTip("Cached locally for offline structuring.")
+                    FiInfoTip("Cached locally. Downloads resume if interrupted.")
                 }
                 Spacer(Modifier.height(6.dp))
                 OnDeviceModelSpec.catalog.forEach { spec ->
                     val installed = remember(spec.id, modelTick) { FiLocalModelManager.isInstalled(context, spec) }
+                    val savedBytes = remember(spec.id, modelTick) { FiLocalModelManager.partialBytes(context, spec) }
                     val isDownloading = downloadingModelId == spec.id
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
@@ -424,12 +387,24 @@ fun AccountScreen(store: FiStore) {
                     ) {
                         Column(Modifier.weight(1f)) {
                             Text("${spec.name} · ${spec.sizeMB} MB", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
-                            Text(spec.note, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             if (isDownloading) {
                                 androidx.compose.material3.LinearProgressIndicator(
                                     progress = { downloadProgress },
                                     modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
                                 )
+                                Text(
+                                    downloadStatus ?: "${(downloadProgress * 100).toInt()}% downloaded",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            } else if (!installed && savedBytes > 0L) {
+                                Text(
+                                    "Paused · ${savedBytes / (1024L * 1024L)} / ${spec.sizeMB} MB",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = FiPalette.orange
+                                )
+                            } else {
+                                Text(spec.note, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
                         Spacer(Modifier.width(8.dp))
@@ -438,26 +413,121 @@ fun AccountScreen(store: FiStore) {
                                 FiLocalModelManager.delete(context, spec)
                                 modelTick++
                             }) { Text("Delete", color = FiPalette.red) }
+                        } else if (isDownloading) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                OutlinedButton(onClick = {
+                                    downloadJob?.cancel()
+                                    downloadJob = null
+                                    downloadingModelId = null
+                                    downloadStatus = null
+                                    modelTick++
+                                }) { Text("Pause") }
+                                TextButton(onClick = {
+                                    downloadJob?.cancel()
+                                    downloadJob = null
+                                    FiLocalModelManager.cancelAndClear(context, spec)
+                                    downloadingModelId = null
+                                    downloadStatus = null
+                                    modelTick++
+                                }) { Text("Cancel", color = FiPalette.red) }
+                            }
                         } else {
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                OutlinedButton(
+                                    enabled = downloadingModelId == null,
+                                    onClick = {
+                                        downloadingModelId = spec.id
+                                        val startFrac = (savedBytes.toFloat() / (spec.sizeMB.toLong() * 1024L * 1024L).coerceAtLeast(1L).toFloat()).coerceIn(0f, 0.99f)
+                                        downloadProgress = startFrac
+                                        downloadStatus = if (savedBytes > 0L) "Resuming…" else "Starting…"
+                                        downloadJob = scope.launch {
+                                            try {
+                                                FiLocalModelManager.download(context, spec) { p ->
+                                                    downloadProgress = p.fraction
+                                                    val recMB = p.bytesReceived / (1024L * 1024L)
+                                                    val totMB = (p.totalBytes / (1024L * 1024L)).coerceAtLeast(1L)
+                                                    downloadStatus = p.statusMessage ?: "$recMB / $totMB MB (${(p.fraction * 100).toInt()}%)"
+                                                }
+                                                store.updateLocalAIConfig(store.localAIConfig.copy(selectedLocalModelId = spec.id))
+                                                localAIMessage = "Downloaded ${spec.name}"
+                                            } catch (_: kotlinx.coroutines.CancellationException) {
+                                                localAIMessage = "Paused ${spec.name}"
+                                            } catch (e: Exception) {
+                                                localAIMessage = "Paused — ${e.message ?: "network error"}"
+                                            } finally {
+                                                downloadingModelId = null
+                                                downloadJob = null
+                                                downloadStatus = null
+                                                modelTick++
+                                            }
+                                        }
+                                    }
+                                ) { Text(if (savedBytes > 0L) "Resume" else "Get") }
+                                if (savedBytes > 0L) {
+                                    TextButton(onClick = {
+                                        FiLocalModelManager.cancelAndClear(context, spec)
+                                        modelTick++
+                                    }) { Text("Clear", color = FiPalette.red) }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Technical-only custom server / IP endpoint toggle below on-device models
+                if (store.isSystemManager && store.showTechnicalDetails) {
+                    Spacer(Modifier.height(12.dp))
+                    HorizontalDivider(color = FiPalette.hairline())
+                    Spacer(Modifier.height(8.dp))
+                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                            Text("Custom server / IP endpoint", style = MaterialTheme.typography.labelMedium)
+                            Spacer(Modifier.width(6.dp))
+                            FiInfoTip("Connect to Ollama or llama.cpp on a LAN IP.")
+                        }
+                        Switch(
+                            checked = store.localAIConfig.useCustomEndpoint,
+                            onCheckedChange = { store.updateLocalAIConfig(store.localAIConfig.copy(useCustomEndpoint = it)) }
+                        )
+                    }
+                    if (store.localAIConfig.useCustomEndpoint) {
+                        Spacer(Modifier.height(8.dp))
+                        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            LocalAIConfig.presetModels.forEach { model ->
+                                SoftChip(model, store.localAIConfig.model == model, {
+                                    store.updateLocalAIConfig(store.localAIConfig.copy(model = model))
+                                })
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedTextField(
+                            value = store.localAIConfig.endpointUrl,
+                            onValueChange = { store.updateLocalAIConfig(store.localAIConfig.copy(endpointUrl = it)) },
+                            label = { Text("Endpoint URL") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             OutlinedButton(
-                                enabled = downloadingModelId == null,
+                                enabled = !isTestingLocalAI,
                                 onClick = {
-                                    downloadingModelId = spec.id
-                                    downloadProgress = 0f
                                     scope.launch {
+                                        isTestingLocalAI = true
+                                        localAIMessage = null
                                         try {
-                                            FiLocalModelManager.download(context, spec) { p -> downloadProgress = p }
-                                            store.updateLocalAIConfig(store.localAIConfig.copy(selectedLocalModelId = spec.id))
-                                            localAIMessage = "Downloaded ${spec.name}"
+                                            localAIMessage = FiLocalAI.testConnection(store.localAIConfig)
                                         } catch (e: Exception) {
-                                            localAIMessage = e.message ?: "Download failed"
+                                            localAIMessage = "Unreachable: ${e.message}"
                                         } finally {
-                                            downloadingModelId = null
-                                            modelTick++
+                                            isTestingLocalAI = false
                                         }
                                     }
                                 }
-                            ) { Text(if (isDownloading) "${(downloadProgress * 100).toInt()}%" else "Get") }
+                            ) { Text(if (isTestingLocalAI) "Testing…" else "Test Local AI") }
+                            localAIMessage?.let {
+                                Text(it, style = MaterialTheme.typography.bodySmall, color = if (it.startsWith("Connected")) FiPalette.green else MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
                         }
                     }
                 }

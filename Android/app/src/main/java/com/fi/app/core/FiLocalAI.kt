@@ -53,6 +53,13 @@ data class OnDeviceModelSpec(
     }
 }
 
+data class ModelDownloadProgress(
+    val bytesReceived: Long,
+    val totalBytes: Long,
+    val fraction: Float,
+    val statusMessage: String? = null
+)
+
 object FiLocalModelManager {
     private fun modelsDir(context: Context): File =
         File(context.filesDir, "models").apply { mkdirs() }
@@ -60,57 +67,141 @@ object FiLocalModelManager {
     fun fileFor(context: Context, spec: OnDeviceModelSpec): File =
         File(modelsDir(context), spec.filename)
 
+    fun partFileFor(context: Context, spec: OnDeviceModelSpec): File =
+        File(modelsDir(context), "${spec.filename}.part")
+
     fun isInstalled(context: Context, spec: OnDeviceModelSpec): Boolean {
         val f = fileFor(context, spec)
         return f.exists() && f.length() > 1_000_000L
     }
 
-    fun delete(context: Context, spec: OnDeviceModelSpec) {
-        fileFor(context, spec).delete()
+    fun hasAnyInstalledModel(context: Context): Boolean =
+        OnDeviceModelSpec.catalog.any { isInstalled(context, it) }
+
+    fun partialBytes(context: Context, spec: OnDeviceModelSpec): Long {
+        val f = partFileFor(context, spec)
+        return if (f.exists()) f.length().coerceAtLeast(0L) else 0L
     }
 
+    fun delete(context: Context, spec: OnDeviceModelSpec) {
+        fileFor(context, spec).delete()
+        partFileFor(context, spec).delete()
+    }
+
+    fun cancelAndClear(context: Context, spec: OnDeviceModelSpec) {
+        partFileFor(context, spec).delete()
+    }
+
+    /**
+     * Resilient HTTP Range resumable download with exponential-backoff retries.
+     * Preserves `.part` file on pause/cancellation or network drop so download resumes cleanly.
+     */
     suspend fun download(
         context: Context,
         spec: OnDeviceModelSpec,
-        onProgress: (Float) -> Unit
+        maxRetries: Int = 4,
+        onProgress: (ModelDownloadProgress) -> Unit
     ): File = withContext(Dispatchers.IO) {
         val dest = fileFor(context, spec)
-        val tmp = File(dest.parentFile, "${spec.filename}.part")
-        val conn = (URL(spec.downloadUrl).openConnection() as HttpURLConnection).apply {
-            instanceFollowRedirects = true
-            connectTimeout = 20_000
-            readTimeout = 30_000
-        }
-        try {
-            val code = conn.responseCode
-            if (code !in 200..299) throw IllegalStateException("Download failed (HTTP $code)")
-            val total = conn.contentLengthLong.coerceAtLeast(1L)
-            var received = 0L
-            conn.inputStream.use { input ->
-                FileOutputStream(tmp).use { out ->
-                    val buf = ByteArray(65_536)
-                    while (true) {
-                        val read = input.read(buf)
-                        if (read <= 0) break
-                        out.write(buf, 0, read)
-                        received += read
-                        onProgress((received.toFloat() / total.toFloat()).coerceIn(0f, 1f))
+        val tmp = partFileFor(context, spec)
+        val backoffsMs = longArrayOf(2_000L, 4_000L, 8_000L, 15_000L)
+        val fallbackTotal = spec.sizeMB.toLong() * 1_024L * 1_024L
+
+        var attempt = 0
+        while (true) {
+            kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.let { job ->
+                if (!job.isActive) throw kotlinx.coroutines.CancellationException()
+            }
+            var existing = if (tmp.exists()) tmp.length().coerceAtLeast(0L) else 0L
+            val conn = (URL(spec.downloadUrl).openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = true
+                connectTimeout = 20_000
+                readTimeout = 30_000
+                if (existing > 0L) setRequestProperty("Range", "bytes=$existing-")
+            }
+            try {
+                val code = conn.responseCode
+                if (code == 416 && existing > 1_000_000L) {
+                    if (dest.exists()) dest.delete()
+                    if (!tmp.renameTo(dest)) {
+                        tmp.copyTo(dest, overwrite = true)
+                        tmp.delete()
+                    }
+                    onProgress(ModelDownloadProgress(existing, existing, 1f))
+                    return@withContext dest
+                }
+
+                val append: Boolean
+                val totalBytes: Long
+                when {
+                    code == 206 -> {
+                        append = true
+                        totalBytes = if (conn.contentLengthLong > 0L) existing + conn.contentLengthLong else fallbackTotal
+                    }
+                    code in 200..299 -> {
+                        append = false
+                        existing = 0L
+                        totalBytes = if (conn.contentLengthLong > 0L) conn.contentLengthLong else fallbackTotal
+                    }
+                    else -> throw IllegalStateException("Download failed (HTTP $code)")
+                }
+
+                var received = existing
+                conn.inputStream.use { input ->
+                    FileOutputStream(tmp, append).use { out ->
+                        val buf = ByteArray(65_536)
+                        var lastPct = -1
+                        while (true) {
+                            kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.let { job ->
+                                if (!job.isActive) throw kotlinx.coroutines.CancellationException()
+                            }
+                            val read = input.read(buf)
+                            if (read <= 0) break
+                            out.write(buf, 0, read)
+                            received += read
+                            val pct = ((received.toFloat() / totalBytes.coerceAtLeast(1L).toFloat()) * 100f).toInt()
+                            if (pct != lastPct) {
+                                lastPct = pct
+                                onProgress(
+                                    ModelDownloadProgress(
+                                        bytesReceived = received,
+                                        totalBytes = totalBytes,
+                                        fraction = (received.toFloat() / totalBytes.coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f)
+                                    )
+                                )
+                            }
+                        }
                     }
                 }
+                if (dest.exists()) dest.delete()
+                if (!tmp.renameTo(dest)) {
+                    tmp.copyTo(dest, overwrite = true)
+                    tmp.delete()
+                }
+                onProgress(ModelDownloadProgress(received, received, 1f))
+                return@withContext dest
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                if (attempt >= maxRetries) throw t
+                val delayMs = backoffsMs[attempt.coerceAtMost(backoffsMs.lastIndex)]
+                attempt++
+                val savedMB = (partialBytes(context, spec) / (1024L * 1024L)).coerceAtLeast(0L)
+                onProgress(
+                    ModelDownloadProgress(
+                        bytesReceived = partialBytes(context, spec),
+                        totalBytes = fallbackTotal,
+                        fraction = (partialBytes(context, spec).toFloat() / fallbackTotal.coerceAtLeast(1L).toFloat()).coerceIn(0f, 0.99f),
+                        statusMessage = "Retrying in ${delayMs / 1000}s… (saved $savedMB MB)"
+                    )
+                )
+                kotlinx.coroutines.delay(delayMs)
+            } finally {
+                conn.disconnect()
             }
-            if (dest.exists()) dest.delete()
-            if (!tmp.renameTo(dest)) {
-                tmp.copyTo(dest, overwrite = true)
-                tmp.delete()
-            }
-            onProgress(1f)
-            dest
-        } catch (t: Throwable) {
-            tmp.delete()
-            throw t
-        } finally {
-            conn.disconnect()
         }
+        @Suppress("UNREACHABLE_CODE")
+        dest
     }
 }
 
@@ -118,7 +209,8 @@ data class LocalAIConfig(
     val enabled: Boolean = false,
     val endpointUrl: String = "http://127.0.0.1:11434/v1/chat/completions",
     val model: String = "qwen2.5:1.5b",
-    val selectedLocalModelId: String? = null
+    val selectedLocalModelId: String? = null,
+    val useCustomEndpoint: Boolean = false
 ) {
     companion object {
         val presetModels = listOf("qwen2.5:1.5b", "llama3.2:1b", "gemma3:1b")

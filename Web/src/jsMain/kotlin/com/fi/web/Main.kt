@@ -57,6 +57,7 @@ private var showWhatsNewModal: Boolean = false
 private var showReviewQueueModal: Boolean = false
 private var reviewQueueIndex: Int = 0
 private var reviewQueueList: List<dynamic> = emptyList()
+private var lastWebRefreshMs: Double = 0.0
 
 private fun safeSetStorage(key: String, value: String) {
     try { localStorage.setItem(key, value) } catch (_: Throwable) {}
@@ -76,7 +77,18 @@ fun main() {
     injectStyles()
     window.addEventListener("online", {
         flushOfflineQueue()
+        autoRefreshWeb()
     })
+    document.addEventListener("visibilitychange", {
+        if (document.asDynamic().visibilityState == "visible") {
+            autoRefreshWeb()
+        }
+    })
+    window.setInterval({
+        if (document.asDynamic().visibilityState == "visible") {
+            autoRefreshWeb()
+        }
+    }, 60_000)
     refreshOfflineQueueCount()
     checkForWebUpdate()
     render()
@@ -140,6 +152,8 @@ private fun injectStyles() {
             font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
             -webkit-font-smoothing: antialiased;
         }
+        @keyframes fi-spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+        .fi-spin { display: inline-block; animation: fi-spin 0.9s linear infinite; }
         .mono { font-family: "Space Mono", ui-monospace, SFMono-Regular, Menlo, monospace; }
         .fi-badge {
             display: inline-flex; align-items: center; justify-content: center;
@@ -501,6 +515,15 @@ private fun bindReviewQueueModal() {
     })
 }
 
+private fun autoRefreshWeb() {
+    if (authToken.isEmpty() || isLoading || !(js("navigator.onLine") as Boolean)) return
+    val now = Date.now()
+    if (lastWebRefreshMs > 0.0 && (now - lastWebRefreshMs) < 45_000.0) return
+    lastWebRefreshMs = now
+    checkForWebUpdate()
+    loadAllData()
+}
+
 private fun checkForWebUpdate() {
     apiCall("GET", "/api/method/fi.api.ping").then<Unit> { msg: dynamic ->
         val remoteVer = (msg?.version as? String)?.trim().orEmpty()
@@ -581,6 +604,12 @@ private fun render() {
     val modalHtml = if (selectedReceipt != null) renderReceiptModal(selectedReceipt) else ""
     val whatsNewHtml = if (showWhatsNewModal) renderWhatsNewModal() else ""
     val reviewModalHtml = if (showReviewQueueModal) renderReviewQueueModal() else ""
+    val isFullySynced = !isLoading && offlineQueueCount == 0 && errorBanner == null
+    val refreshIconHtml = when {
+        isLoading -> """<span class="fi-spin" style="font-size:13px">↻</span>"""
+        isFullySynced -> """<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="var(--green)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:middle"><path d="M20 17.58A5 5 0 0 0 18 8h-1.26A8 8 0 1 0 4 16.25"/><polyline points="9 16 11.5 18.5 16 14"/></svg>"""
+        else -> """<span style="font-size:13px">↻</span>"""
+    }
     val updatePillHtml = if (availableUpdateVersion != null) """<button class="pill pill-green" id="btn-web-update" style="border:none;cursor:pointer;font-family:'Space Mono',monospace;font-size:11px">↑ ${esc(availableUpdateVersion)}</button>""" else ""
 
     root.innerHTML = """
@@ -600,7 +629,7 @@ private fun render() {
                 </div>
                 <div class="spacer"></div>
                 $updatePillHtml
-                <button class="btn" id="btn-refresh" data-tip="Sync receipts and check updates">${if (isLoading) "Loading…" else "Refresh"}</button>
+                <button class="btn" id="btn-refresh" data-tip="${if (isFullySynced) "All synced · click to refresh" else "Sync receipts and check updates"}" style="display:inline-flex;align-items:center;gap:6px">$refreshIconHtml<span>${if (isLoading) "Syncing…" else if (isFullySynced) "Synced" else "Refresh"}</span></button>
                 <button class="btn" id="btn-signout" data-tip="Sign out of this browser">Sign Out</button>
             </div>
         </div>

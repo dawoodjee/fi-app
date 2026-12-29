@@ -299,17 +299,7 @@ struct InboxView: View {
                     .help("Update available")
                 }
                 if store.isSignedIn {
-                    Button {
-                        Task { await store.refreshAll() }
-                    } label: {
-                        if store.isRefreshing {
-                            ProgressView().controlSize(.small)
-                        } else {
-                            Label("Refresh", systemImage: "arrow.triangle.2.circlepath")
-                        }
-                    }
-                    .disabled(store.isRefreshing)
-                    .help("Refresh synced receipts")
+                    SyncStatusButton(store: store)
                 }
                 Button(action: onImportTap) {
                     Label("Import", systemImage: "photo.on.rectangle")
@@ -507,5 +497,37 @@ private struct ReceiptRowView: View {
             }
         }
         .padding(.vertical, 4)
+    }
+}
+
+/// Reusable animated sync button: spins while syncing, shows a green checked cloud when fully synced.
+struct SyncStatusButton: View {
+    @Bindable var store: ReceiptStore
+    @State private var spin = false
+
+    private var isBusy: Bool { store.isRefreshing || store.isSyncingBatch }
+
+    var body: some View {
+        Button {
+            Task { await store.refreshAll() }
+        } label: {
+            if isBusy {
+                Image(systemName: "arrow.triangle.2.circlepath")
+                    .rotationEffect(.degrees(spin ? 360 : 0))
+                    .animation(.linear(duration: 0.9).repeatForever(autoreverses: false), value: spin)
+                    .onAppear { spin = true }
+                    .onDisappear { spin = false }
+            } else if store.isFullySynced {
+                Image(systemName: "checkmark.icloud")
+                    .foregroundStyle(.green)
+            } else if store.lastSyncError != nil {
+                Image(systemName: "exclamationmark.icloud")
+                    .foregroundStyle(.red)
+            } else {
+                Label("Refresh", systemImage: "arrow.triangle.2.circlepath")
+            }
+        }
+        .disabled(isBusy)
+        .help(store.isFullySynced ? "All synced · click to refresh" : "Refresh synced receipts")
     }
 }

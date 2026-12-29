@@ -12,6 +12,12 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -35,6 +41,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Business
 import androidx.compose.material.icons.outlined.CameraAlt
+import androidx.compose.material.icons.outlined.CloudDone
+import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Draw
@@ -74,8 +82,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -199,6 +211,26 @@ private fun FiRootApp(
     var updateProgress by remember { mutableStateOf<Float?>(null) }
     var updateError by remember { mutableStateOf<String?>(null) }
     var showReviewQueue by remember { mutableStateOf(false) }
+    var showFirstScanModelOffer by remember { mutableStateOf(false) }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                scope.launch { store.autoRefreshIfNeeded() }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    LaunchedEffect(store.isSignedIn) {
+        if (store.isSignedIn) {
+            while (true) {
+                kotlinx.coroutines.delay(60_000L)
+                store.autoRefreshIfNeeded()
+            }
+        }
+    }
 
     val scannerClient = remember {
         val opts = GmsDocumentScannerOptions.Builder()
@@ -411,6 +443,16 @@ private fun FiRootApp(
                         }
                     }
                     if (store.isSignedIn) {
+                        val spinTransition = rememberInfiniteTransition(label = "sync_spin")
+                        val spinAngle by spinTransition.animateFloat(
+                            initialValue = 0f,
+                            targetValue = 360f,
+                            animationSpec = infiniteRepeatable(
+                                animation = tween(durationMillis = 900, easing = LinearEasing),
+                                repeatMode = RepeatMode.Restart
+                            ),
+                            label = "sync_angle"
+                        )
                         IconButton(
                             enabled = !isBusyRefreshing,
                             onClick = {
@@ -421,10 +463,23 @@ private fun FiRootApp(
                                 }
                             }
                         ) {
-                            if (isBusyRefreshing) {
-                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                            } else {
-                                Icon(Icons.Outlined.Refresh, contentDescription = "Refresh")
+                            when {
+                                isBusyRefreshing -> Icon(
+                                    Icons.Outlined.Refresh,
+                                    contentDescription = "Syncing",
+                                    modifier = Modifier.graphicsLayer { rotationZ = spinAngle }
+                                )
+                                store.isFullySynced -> Icon(
+                                    Icons.Outlined.CloudDone,
+                                    contentDescription = "All synced",
+                                    tint = FiPalette.green
+                                )
+                                store.lastSyncError != null -> Icon(
+                                    Icons.Outlined.CloudOff,
+                                    contentDescription = "Sync issue",
+                                    tint = FiPalette.red
+                                )
+                                else -> Icon(Icons.Outlined.Refresh, contentDescription = "Refresh")
                             }
                         }
                     }
@@ -687,7 +742,46 @@ private fun FiRootApp(
                 postScanOutcome = null
                 launchScanner(false)
             },
-            onDismiss = { postScanOutcome = null }
+            onDismiss = {
+                postScanOutcome = null
+                if (store.receipts.isNotEmpty() && !store.hasOfferedLocalModelDownload && !com.fi.app.core.FiLocalModelManager.hasAnyInstalledModel(context)) {
+                    store.markLocalModelOfferHandled()
+                    showFirstScanModelOffer = true
+                }
+            }
+        )
+    }
+
+    if (showFirstScanModelOffer) {
+        AlertDialog(
+            onDismissRequest = { showFirstScanModelOffer = false },
+            title = { Text("Download offline AI model?", fontWeight = FontWeight.SemiBold) },
+            text = {
+                Text(
+                    "Improve receipt reading offline with a tiny on-device model. Downloads pause and resume automatically on slow networks.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    showFirstScanModelOffer = false
+                    val spec = com.fi.app.core.OnDeviceModelSpec.catalog.first()
+                    store.updateLocalAIConfig(store.localAIConfig.copy(enabled = true, selectedLocalModelId = spec.id))
+                    scope.launch {
+                        runCatching { com.fi.app.core.FiLocalModelManager.download(context, spec) {} }
+                    }
+                }) { Text("Download SmolLM2 (270 MB)") }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = { showFirstScanModelOffer = false }) { Text("Not now") }
+                    TextButton(onClick = {
+                        showFirstScanModelOffer = false
+                        store.updateLocalAIConfig(store.localAIConfig.copy(enabled = true))
+                        currentTab = FiTab.ACCOUNT
+                    }) { Text("Settings") }
+                }
+            }
         )
     }
 

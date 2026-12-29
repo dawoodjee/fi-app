@@ -113,6 +113,20 @@ public struct OnDeviceModelSpec: Identifiable, Codable, Equatable, Sendable {
     ]
 }
 
+public struct ModelDownloadProgress: Sendable, Equatable {
+    public let bytesReceived: Int64
+    public let totalBytes: Int64
+    public let fraction: Double
+    public let statusMessage: String?
+
+    public init(bytesReceived: Int64, totalBytes: Int64, fraction: Double, statusMessage: String? = nil) {
+        self.bytesReceived = bytesReceived
+        self.totalBytes = totalBytes
+        self.fraction = fraction
+        self.statusMessage = statusMessage
+    }
+}
+
 public enum OnDeviceModelManager {
     public static var modelsDirectory: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
@@ -126,6 +140,10 @@ public enum OnDeviceModelManager {
         modelsDirectory.appendingPathComponent(spec.filename)
     }
 
+    public static func partURL(for spec: OnDeviceModelSpec) -> URL {
+        fileURL(for: spec).appendingPathExtension("part")
+    }
+
     public static func isInstalled(_ spec: OnDeviceModelSpec) -> Bool {
         let url = fileURL(for: spec)
         guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
@@ -133,49 +151,134 @@ public enum OnDeviceModelManager {
         return size > 1_000_000
     }
 
-    public static func delete(_ spec: OnDeviceModelSpec) {
-        try? FileManager.default.removeItem(at: fileURL(for: spec))
+    public static func hasAnyInstalledModel() -> Bool {
+        OnDeviceModelSpec.catalog.contains(where: { isInstalled($0) })
     }
 
-    public static func download(_ spec: OnDeviceModelSpec, onProgress: @escaping @Sendable (Double) -> Void) async throws -> URL {
-        let (asyncBytes, response) = try await URLSession.shared.bytes(from: spec.downloadURL)
-        guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
-            throw URLError(.badServerResponse)
-        }
-        let expected = max(1, http.expectedContentLength)
+    public static func partialBytes(for spec: OnDeviceModelSpec) -> Int64 {
+        let url = partURL(for: spec)
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let size = attrs[.size] as? Int64 else { return 0 }
+        return max(0, size)
+    }
+
+    public static func delete(_ spec: OnDeviceModelSpec) {
+        try? FileManager.default.removeItem(at: fileURL(for: spec))
+        try? FileManager.default.removeItem(at: partURL(for: spec))
+    }
+
+    public static func cancelAndClear(_ spec: OnDeviceModelSpec) {
+        try? FileManager.default.removeItem(at: partURL(for: spec))
+    }
+
+    /// Resilient resumable download using HTTP Range requests and exponential-backoff retries.
+    /// Keeps `.part` on pause/cancellation or network drop so the user can resume seamlessly.
+    public static func download(
+        _ spec: OnDeviceModelSpec,
+        maxRetries: Int = 4,
+        onProgress: @escaping @Sendable (ModelDownloadProgress) -> Void
+    ) async throws -> URL {
         let dest = fileURL(for: spec)
-        let tmp = dest.appendingPathExtension("part")
-        FileManager.default.createFile(atPath: tmp.path, contents: nil)
-        let handle = try FileHandle(forWritingTo: tmp)
-        var buffer = Data()
-        var received: Int64 = 0
-        var lastPct = -1
-        do {
-            for try await byte in asyncBytes {
-                buffer.append(byte)
-                if buffer.count >= 65_536 {
-                    try handle.write(contentsOf: buffer)
-                    received += Int64(buffer.count)
-                    buffer.removeAll(keepingCapacity: true)
-                    let pct = Int((Double(received) / Double(expected)) * 100)
-                    if pct != lastPct {
-                        lastPct = pct
-                        onProgress(min(1.0, Double(received) / Double(expected)))
-                    }
+        let tmp = partURL(for: spec)
+        let backoffs: [UInt64] = [2, 4, 8, 15]
+        let fallbackTotal = Int64(spec.sizeMB) * 1_024 * 1_024
+
+        var attempt = 0
+        while true {
+            try Task.checkCancellation()
+            var existing = partialBytes(for: spec)
+            var req = URLRequest(url: spec.downloadURL)
+            req.timeoutInterval = 30
+            if existing > 0 {
+                req.setValue("bytes=\(existing)-", forHTTPHeaderField: "Range")
+            }
+
+            do {
+                let (asyncBytes, response) = try await URLSession.shared.bytes(for: req)
+                guard let http = response as? HTTPURLResponse else {
+                    throw URLError(.badServerResponse)
                 }
+
+                if http.statusCode == 416 && existing > 1_000_000 {
+                    try? FileManager.default.removeItem(at: dest)
+                    try FileManager.default.moveItem(at: tmp, to: dest)
+                    onProgress(ModelDownloadProgress(bytesReceived: existing, totalBytes: existing, fraction: 1.0, statusMessage: nil))
+                    return dest
+                }
+
+                let totalBytes: Int64
+                if http.statusCode == 206 {
+                    totalBytes = http.expectedContentLength > 0 ? (existing + http.expectedContentLength) : fallbackTotal
+                } else if (200...299).contains(http.statusCode) {
+                    existing = 0
+                    try? FileManager.default.removeItem(at: tmp)
+                    FileManager.default.createFile(atPath: tmp.path, contents: nil)
+                    totalBytes = http.expectedContentLength > 0 ? http.expectedContentLength : fallbackTotal
+                } else {
+                    throw URLError(.badServerResponse)
+                }
+
+                if !FileManager.default.fileExists(atPath: tmp.path) {
+                    FileManager.default.createFile(atPath: tmp.path, contents: nil)
+                }
+                let handle = try FileHandle(forWritingTo: tmp)
+                if existing > 0 { try handle.seekToEnd() }
+
+                var buffer = Data()
+                var received = existing
+                var lastPct = -1
+                do {
+                    for try await byte in asyncBytes {
+                        try Task.checkCancellation()
+                        buffer.append(byte)
+                        if buffer.count >= 65_536 {
+                            try handle.write(contentsOf: buffer)
+                            received += Int64(buffer.count)
+                            buffer.removeAll(keepingCapacity: true)
+                            let pct = Int((Double(received) / Double(max(1, totalBytes))) * 100)
+                            if pct != lastPct {
+                                lastPct = pct
+                                onProgress(ModelDownloadProgress(
+                                    bytesReceived: received,
+                                    totalBytes: totalBytes,
+                                    fraction: min(1.0, Double(received) / Double(max(1, totalBytes)))
+                                ))
+                            }
+                        }
+                    }
+                    if !buffer.isEmpty {
+                        try handle.write(contentsOf: buffer)
+                        received += Int64(buffer.count)
+                    }
+                    try handle.close()
+                    try? FileManager.default.removeItem(at: dest)
+                    try FileManager.default.moveItem(at: tmp, to: dest)
+                    onProgress(ModelDownloadProgress(bytesReceived: received, totalBytes: received, fraction: 1.0))
+                    return dest
+                } catch is CancellationError {
+                    if !buffer.isEmpty { try? handle.write(contentsOf: buffer) }
+                    try? handle.close()
+                    throw CancellationError()
+                } catch {
+                    if !buffer.isEmpty { try? handle.write(contentsOf: buffer) }
+                    try? handle.close()
+                    throw error
+                }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                if attempt >= maxRetries { throw error }
+                let delaySec = backoffs[min(attempt, backoffs.count - 1)]
+                attempt += 1
+                let savedMB = max(0, partialBytes(for: spec) / (1024 * 1024))
+                onProgress(ModelDownloadProgress(
+                    bytesReceived: partialBytes(for: spec),
+                    totalBytes: fallbackTotal,
+                    fraction: min(0.99, Double(partialBytes(for: spec)) / Double(max(1, fallbackTotal))),
+                    statusMessage: "Retrying in \(delaySec)s… (saved \(savedMB) MB)"
+                ))
+                try await Task.sleep(for: .seconds(delaySec))
             }
-            if !buffer.isEmpty {
-                try handle.write(contentsOf: buffer)
-            }
-            try handle.close()
-            try? FileManager.default.removeItem(at: dest)
-            try FileManager.default.moveItem(at: tmp, to: dest)
-            onProgress(1.0)
-            return dest
-        } catch {
-            try? handle.close()
-            try? FileManager.default.removeItem(at: tmp)
-            throw error
         }
     }
 }
@@ -186,6 +289,7 @@ public struct LocalAIConfig: Codable, Equatable, Sendable {
     public var endpointURL: String
     public var model: String
     public var selectedLocalModelId: String?
+    public var useCustomEndpoint: Bool
 
     public static let presetModels = ["qwen2.5:1.5b", "llama3.2:1b", "gemma3:1b"]
 
@@ -193,12 +297,14 @@ public struct LocalAIConfig: Codable, Equatable, Sendable {
         enabled: Bool = false,
         endpointURL: String = "http://127.0.0.1:11434/v1/chat/completions",
         model: String = "qwen2.5:1.5b",
-        selectedLocalModelId: String? = nil
+        selectedLocalModelId: String? = nil,
+        useCustomEndpoint: Bool = false
     ) {
         self.enabled = enabled
         self.endpointURL = endpointURL
         self.model = model
         self.selectedLocalModelId = selectedLocalModelId
+        self.useCustomEndpoint = useCustomEndpoint
     }
 }
 
